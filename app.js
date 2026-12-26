@@ -323,11 +323,11 @@
   }
 
   /* ================= DIALOGS ================= */
-  function modal(html, wide = false) {
+  function modal(html, wide = false, container = document.body) {
     const ov = document.createElement('div');
     ov.className = 'overlay';
     ov.innerHTML = `<div class="dlg ${wide ? 'dlg-wide' : ''}" role="dialog" aria-modal="true">${html}</div>`;
-    document.body.appendChild(ov);
+    container.appendChild(ov);
     return ov;
   }
 
@@ -852,15 +852,34 @@
   }
 
   function openLightbox(src, alt) {
+    const fullscreenPanel = document.fullscreenElement?.matches('.dpanel') ? document.fullscreenElement : null;
     const ov = modal(`<div class="lightbox-content">
-      <img class="lightbox-img" src="${esc(src)}" alt="${esc(alt)}">
-      <div class="dact">
+      <div class="lightbox-stage"><div class="lightbox-canvas"><img class="lightbox-img" src="${esc(src)}" alt="${esc(alt)}"></div></div>
+      <div class="dact lightbox-controls">
+        <button type="button" class="btn ghost sm" data-lightbox-zoom-out aria-label="Zoom out" title="Zoom out">−</button>
+        <span class="lightbox-zoom-level" data-lightbox-zoom-level aria-live="polite">100%</span>
+        <button type="button" class="btn ghost sm" data-lightbox-zoom-in aria-label="Zoom in" title="Zoom in">+</button>
+        <button type="button" class="btn ghost sm" data-lightbox-zoom-reset title="Fit to screen">Fit</button>
+        <span class="grow"></span>
         <button type="button" class="btn ghost sm lightbox-fullscreen" data-lightbox-fullscreen aria-label="Full screen" title="Full screen"></button>
         <button type="button" class="btn ghost sm" data-a="close">Close</button>
       </div>
-    </div>`, true);
+    </div>`, true, fullscreenPanel || document.body);
+    ov.classList.add('overlay-lightbox');
     const content = ov.querySelector('.lightbox-content');
+    const zoomCanvas = ov.querySelector('.lightbox-canvas');
     const fullscreenBtn = ov.querySelector('[data-lightbox-fullscreen]');
+    const zoomOutBtn = ov.querySelector('[data-lightbox-zoom-out]');
+    const zoomInBtn = ov.querySelector('[data-lightbox-zoom-in]');
+    const zoomResetBtn = ov.querySelector('[data-lightbox-zoom-reset]');
+    const zoomLevel = ov.querySelector('[data-lightbox-zoom-level]');
+    let zoom = 1;
+    const updateZoom = () => {
+      zoomCanvas.dataset.zoom = String(Math.round(zoom * 100));
+      zoomLevel.textContent = `${Math.round(zoom * 100)}%`;
+      zoomOutBtn.disabled = zoom <= 1;
+      zoomInBtn.disabled = zoom >= 5;
+    };
     const updateFullscreenButton = () => {
       const active = document.fullscreenElement === content;
       const label = active ? 'Exit full screen' : 'Full screen';
@@ -868,9 +887,13 @@
       fullscreenBtn.title = label;
       fullscreenBtn.innerHTML = active ? EXIT_FULLSCREEN_ICON : FULLSCREEN_ICON;
     };
+    const handleFullscreenChange = () => {
+      updateFullscreenButton();
+      updateZoom();
+    };
     const done = async () => {
       document.removeEventListener('keydown', kd);
-      document.removeEventListener('fullscreenchange', updateFullscreenButton);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
       if (document.fullscreenElement === content) {
         try {
           await document.exitFullscreen();
@@ -897,8 +920,13 @@
         toast(`Could not change full screen: ${err.message}`, 'err');
       }
     });
+    zoomOutBtn.addEventListener('click', () => { zoom = Math.max(1, zoom - 0.25); updateZoom(); });
+    zoomInBtn.addEventListener('click', () => { zoom = Math.min(5, zoom + 0.25); updateZoom(); });
+    zoomResetBtn.addEventListener('click', () => { zoom = 1; updateZoom(); });
+    zoomOutBtn.disabled = true;
+    updateZoom();
     document.addEventListener('keydown', kd);
-    document.addEventListener('fullscreenchange', updateFullscreenButton);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
     updateFullscreenButton();
     ov.addEventListener('click', e => { if (e.target === ov || e.target.dataset.a === 'close') done(); });
   }

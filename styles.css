@@ -746,15 +746,49 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
 }
 
 /* Lightbox */
-.lightbox-content{text-align:center}
-.lightbox-content .dact{justify-content:center}
-.lightbox-img{max-width:92vw;max-height:84vh;border-radius:8px;display:block;margin:auto}
-.lightbox-content:fullscreen{
-  width:100%;height:100%;min-height:100vh;overflow:auto;
-  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
-  padding:24px;background:#000;color:#fff;
+.overlay-lightbox{z-index:310;padding:12px;background:rgba(0,0,0,.88)}
+.overlay-lightbox .dlg{
+  width:min(96vw,1400px);max-width:none;max-height:calc(100vh - 24px);
+  padding:0;border:0;background:transparent;box-shadow:none;overflow:hidden;
 }
-.lightbox-content:fullscreen .lightbox-img{max-width:95vw;max-height:calc(100vh - 100px)}
+.lightbox-content{
+  display:flex;flex-direction:column;gap:8px;width:100%;height:min(88vh,1000px);text-align:center;
+}
+.lightbox-stage{
+  flex:1;min-width:0;min-height:0;overflow:auto;
+}
+.lightbox-canvas{
+  display:grid;place-items:safe center;width:100%;height:100%;min-width:100%;min-height:100%;
+}
+.lightbox-canvas[data-zoom="125"]{width:125%;height:125%;min-width:125%;min-height:125%}
+.lightbox-canvas[data-zoom="150"]{width:150%;height:150%;min-width:150%;min-height:150%}
+.lightbox-canvas[data-zoom="175"]{width:175%;height:175%;min-width:175%;min-height:175%}
+.lightbox-canvas[data-zoom="200"]{width:200%;height:200%;min-width:200%;min-height:200%}
+.lightbox-canvas[data-zoom="225"]{width:225%;height:225%;min-width:225%;min-height:225%}
+.lightbox-canvas[data-zoom="250"]{width:250%;height:250%;min-width:250%;min-height:250%}
+.lightbox-canvas[data-zoom="275"]{width:275%;height:275%;min-width:275%;min-height:275%}
+.lightbox-canvas[data-zoom="300"]{width:300%;height:300%;min-width:300%;min-height:300%}
+.lightbox-canvas[data-zoom="325"]{width:325%;height:325%;min-width:325%;min-height:325%}
+.lightbox-canvas[data-zoom="350"]{width:350%;height:350%;min-width:350%;min-height:350%}
+.lightbox-canvas[data-zoom="375"]{width:375%;height:375%;min-width:375%;min-height:375%}
+.lightbox-canvas[data-zoom="400"]{width:400%;height:400%;min-width:400%;min-height:400%}
+.lightbox-canvas[data-zoom="425"]{width:425%;height:425%;min-width:425%;min-height:425%}
+.lightbox-canvas[data-zoom="450"]{width:450%;height:450%;min-width:450%;min-height:450%}
+.lightbox-canvas[data-zoom="475"]{width:475%;height:475%;min-width:475%;min-height:475%}
+.lightbox-canvas[data-zoom="500"]{width:500%;height:500%;min-width:500%;min-height:500%}
+.lightbox-img{
+  width:100%;height:auto;max-width:100%;max-height:100%;
+  border-radius:8px;display:block;margin:0;object-fit:contain;
+}
+.overlay-lightbox .dlg .lightbox-controls{flex:none;justify-content:center;margin:0;gap:8px}
+.overlay-lightbox .btn.ghost{background:rgba(30,30,30,.8);border-color:rgba(255,255,255,.35);color:#fff}
+.lightbox-zoom-level{min-width:42px;color:#fff;font-size:12px;font-variant-numeric:tabular-nums}
+.lightbox-content:fullscreen{
+  width:100vw;height:100vh;height:100dvh;min-height:0;max-height:none;overflow:hidden;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  padding:16px;background:#000;color:#fff;
+}
+.lightbox-content:fullscreen .lightbox-stage{width:100%;height:auto;max-height:none}
 .lightbox-fullscreen{display:inline-flex;align-items:center;justify-content:center}
 
 /* Copy task checklist */
