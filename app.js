@@ -94,6 +94,7 @@
   let drawerOpen = false;
   let commitQueue = Promise.resolve();
   let autosaveTimer = null;
+  let taskIdClickTimer = null;
   let activeEditorSaveFn = null;
 
   function emptyState() {
@@ -366,6 +367,93 @@
         if (a === 'yes') done(true);
         else if (a === 'no' || e.target === ov) done(false);
       });
+    });
+  }
+
+  async function renameTaskId(oldId, newId) {
+    const nextId = String(newId || '').trim();
+    if (!nextId) return alertBox('Invalid task number', 'Task number cannot be empty.');
+    if (norm(oldId) === norm(nextId)) { renderAll(); return; }
+    const duplicate = findTask(nextId);
+    if (duplicate) return alertBox('Duplicate task number', `Task ${nextId} already exists in ${duplicate.release}.`);
+    const confirmed = await confirmBox(
+      'Change task number?',
+      `Task #${oldId} will be changed to #${nextId}.`,
+      'This will change the task number permanently.',
+      'Change task number',
+      'Cancel'
+    );
+    if (!confirmed) { renderAll(); return; }
+
+    try {
+      await commit(() => {
+        const task = findTask(oldId);
+        if (!task) throw new Error(`Task #${oldId} is no longer available.`);
+        const existing = findTask(nextId);
+        if (existing && norm(existing.id) !== norm(oldId)) {
+          throw new Error(`Task ${nextId} already exists in ${existing.release}.`);
+        }
+        task.id = nextId;
+        task.updated = nowStr();
+        state.components.forEach(c => { if (norm(c.taskId) === norm(oldId)) c.taskId = nextId; });
+        state.images.forEach(i => { if (norm(i.taskId) === norm(oldId)) i.taskId = nextId; });
+        (state.comments || []).forEach(c => { if (norm(c.taskId) === norm(oldId)) c.taskId = nextId; });
+      });
+      if (norm(F_sel) === norm(oldId)) {
+        F_sel = nextId;
+        if (F_compId) location.hash = `#/task/${encodeURIComponent(nextId)}/comp/${encodeURIComponent(F_compId)}`;
+      }
+      renderAll();
+      toast(
+        `Task number changed to #${nextId}.${storageMode === 'idb' ? ' Export .xlsx to save it to Excel.' : ''}`,
+        'ok'
+      );
+    } catch (err) {
+      renderAll();
+      alertBox('Could not change task number', err.message);
+    }
+  }
+
+  function openDeleteTaskConfirmation(taskId) {
+    const task = findTask(taskId);
+    if (!task) return;
+    const ov = modal(`
+      <h3>Delete task #${esc(task.id)}?</h3>
+      <p>Export the task before deleting it. Deleting the task also removes its components, comments, and screenshot references.</p>
+      <div class="dact">
+        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
+        <button type="button" class="btn ghost" data-a="export">📤 Export task</button>
+        <button type="button" class="btn task-delete-btn" data-a="delete">Delete task</button>
+      </div>
+    `);
+    ov.addEventListener('click', async e => {
+      const action = e.target.dataset.a;
+      if (action === 'cancel' || e.target === ov) { ov.remove(); return; }
+      if (action === 'export') { openTaskExportPreview(task.id); return; }
+      if (action !== 'delete') return;
+
+      try {
+        await commit(() => {
+          const target = findTask(task.id);
+          if (!target) throw new Error(`Task #${task.id} is no longer available.`);
+          state.tasks = state.tasks.filter(t => norm(t.id) !== norm(task.id));
+          state.components = state.components.filter(c => norm(c.taskId) !== norm(task.id));
+          state.images = state.images.filter(i => norm(i.taskId) !== norm(task.id));
+          state.comments = (state.comments || []).filter(c => norm(c.taskId) !== norm(task.id));
+        });
+        if (norm(F_sel) === norm(task.id)) {
+          F_sel = null;
+          F_compId = null;
+          drawerOpen = false;
+          location.hash = '';
+        }
+        ov.remove();
+        renderAll();
+        toast(`Task #${task.id} deleted.`, 'ok');
+      } catch (err) {
+        ov.remove();
+        alertBox('Could not delete task', err.message);
+      }
     });
   }
 
@@ -661,8 +749,8 @@
       return;
     }
     dot.className = 'dot ok';
-    txt.textContent = storageMode === 'idb' ? (dirtyCount ? `${dirtyCount} unexported` : 'Local browser') : relAgo(lastSaved);
-    txt.title = '';
+    txt.textContent = storageMode === 'idb' ? (dirtyCount ? `${dirtyCount} unexported` : 'Browser copy') : relAgo(lastSaved);
+    txt.title = storageMode === 'idb' ? 'Changes are stored in this browser. Use Export .xlsx to save them to Excel.' : '';
   }
 
   /* ================= SCREENSHOTS (VIA NODE SERVER) ================= */
@@ -927,6 +1015,8 @@
       state = emptyState();
       extraSheets = new Map();
       await kvSet('workbookState', state);
+      await kvSet('workbookName', 'Release_Tracker.xlsx');
+      await kvSet('workbookSource', null);
       await enterApp('Release_Tracker.xlsx');
     } catch (err) {
       if (err.name !== 'AbortError') toast(err.message, 'err');
@@ -1222,7 +1312,7 @@
 
     const allCnt = state.tasks.filter(assigneeMatch).length;
     let h = `<button type="button" class="ritem ${F_rel === '__all' ? 'on' : ''}" data-rel="__all">
-      <div class="rt"><b>All releases : </b><span > ${allCnt} </span></div>
+      <div class="rt all-releases-row"><b>All releases</b><span class="release-count">${allCnt}</span></div>
     </button>`;
     if (query && !vis.length) h += `<div class="none">No matching releases.</div>`;
     h += open.map(renderItem).join('');
@@ -1314,7 +1404,7 @@
           ${cs.map(t => {
             const p = taskProgress(t);
             return `<div class="bcard ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" draggable="true" data-card="${esc(t.id)}" data-pick="${esc(t.id)}">
-              <div class="trow"><span class="tid">#${esc(t.id)}</span><span class="tag">${esc(t.user || '—')}</span></div>
+              <div class="trow"><span class="tid task-id-edit" data-task-id-edit="${esc(t.id)}" title="Double-click to rename">#${esc(t.id)}</span><span class="tag">${esc(t.user || '—')}</span></div>
               <div class="tdesc">${esc(t.name || t.desc || '(no name)')}</div>
               ${barHtml(p.pct, p.total)}
             </div>`;
@@ -1332,7 +1422,7 @@
         ${tasks.map(t => {
           const p = taskProgress(t);
           return `<tr class="trw ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" data-pick="${esc(t.id)}">
-            <td class="tid">#${esc(t.id)}</td>
+            <td><span class="tid task-id-edit" data-task-id-edit="${esc(t.id)}" title="Double-click to rename">#${esc(t.id)}</span></td>
             <td>${esc(t.name || t.desc || '')}</td>
             <td>${esc(t.user || '—')}</td>
             <td><button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button></td>
@@ -1346,7 +1436,7 @@
         ? tasks.map(t => {
             const p = taskProgress(t);
             return `<div class="tcard ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" data-pick="${esc(t.id)}">
-              <div class="trow"><span class="tid">#${esc(t.id)}</span><button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button></div>
+              <div class="trow"><span class="tid task-id-edit" data-task-id-edit="${esc(t.id)}" title="Double-click to rename">#${esc(t.id)}</span><button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button></div>
               <div class="tdesc">${esc(t.name || t.desc || '(no name)')}</div>
               ${barHtml(p.pct, p.total)}
             </div>`;
@@ -1372,6 +1462,31 @@
       F_editCompNotes = false;
       detail.innerHTML = renderTaskPageHtml(selTask);
     }
+  }
+
+  function startTaskIdEdit(label) {
+    if (!label || label.dataset.editing === 'true') return;
+    const oldId = label.dataset.taskIdEdit;
+    const wrapper = document.createElement('span');
+    wrapper.className = 'task-id-edit-editor';
+    wrapper.innerHTML = `
+      <input type="text" aria-label="Task number" value="${esc(oldId)}">
+      <button type="button" class="btn sm" data-task-id-save>Save</button>
+      <button type="button" class="btn ghost sm" data-task-id-cancel>Cancel</button>
+    `;
+    wrapper.addEventListener('click', e => e.stopPropagation());
+    const input = wrapper.querySelector('input');
+    const cancel = () => renderAll();
+    const save = () => renameTaskId(oldId, input.value);
+    wrapper.querySelector('[data-task-id-save]').addEventListener('click', save);
+    wrapper.querySelector('[data-task-id-cancel]').addEventListener('click', cancel);
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); save(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+    });
+    label.replaceWith(wrapper);
+    input.focus();
+    input.select();
   }
 
   /* ================= TASK PAGE ================= */
@@ -1553,7 +1668,7 @@
 
     return `<div class="dpanel">
       <div class="dtitle">
-        <h3><span>#${esc(t.id)}</span> ${esc(t.name || '(no name)')}</h3>
+        <h3><span class="tid task-id-edit" data-task-id-edit="${esc(t.id)}" title="Double-click to rename">#${esc(t.id)}</span> ${esc(t.name || '(no name)')}</h3>
         <button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button>
         <button type="button" class="dclose" data-close>✕ Close</button>
       </div>
@@ -1564,6 +1679,7 @@
         <button type="button" class="btn ghost sm" data-edit-task="${esc(t.id)}">✏️ Edit task</button>
         ${FEATURES.copyTask ? `<button type="button" class="btn ghost sm" data-copy-task="${esc(t.id)}">📄 Copy task</button>` : ''}
         ${FEATURES.oneNoteExport && showTaskExport ? `<button type="button" class="btn ghost sm" data-export-task="${esc(t.id)}" title="Preview and export task details">📤 Export task</button>` : ''}
+        <button type="button" class="btn task-delete-btn sm" data-delete-task="${esc(t.id)}">🗑 Delete task</button>
       </div>
       <div class="dtabs" role="tablist">
         <button type="button" data-ttab="components" class="${F_taskTab === 'components' ? 'active' : ''}">Components</button>
@@ -2738,8 +2854,28 @@
       const f = e.target.files && e.target.files[0];
       if (!f) return;
       try {
-        state = readWorkbookBuffer(new Uint8Array(await f.arrayBuffer()));
+        const imported = readWorkbookBuffer(new Uint8Array(await f.arrayBuffer()));
+        const saved = await kvGet('workbookState');
+        const source = await kvGet('workbookSource');
+        const sameWorkbook = source && source.name === f.name &&
+          source.size === f.size && source.lastModified === f.lastModified;
+        const hasSavedData = saved && saved.meta?.schema === SCHEMA_VERSION &&
+          (saved.releases?.length || saved.tasks?.length || saved.users?.length);
+        let useSaved = Boolean(sameWorkbook && hasSavedData);
+        if (!source && hasSavedData) {
+          useSaved = await confirmBox(
+            'Restore browser changes?',
+            'This browser has saved Release Tracker data from an earlier session.',
+            'Use it to keep your previous changes, or import the selected workbook instead.',
+            'Use saved browser data',
+            'Import selected workbook'
+          );
+        }
+        state = useSaved ? saved : imported;
+        state.comments ||= [];
         await kvSet('workbookState', state);
+        await kvSet('workbookName', f.name);
+        await kvSet('workbookSource', { name: f.name, size: f.size, lastModified: f.lastModified });
         await enterApp(f.name);
       } catch (err) {
         if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
@@ -2802,8 +2938,38 @@
     }
 
     // Main delegated click handler
+    document.addEventListener('dblclick', e => {
+      const taskId = e.target.closest('[data-task-id-edit]');
+      if (taskId) {
+        clearTimeout(taskIdClickTimer);
+        taskIdClickTimer = null;
+        e.preventDefault();
+        e.stopPropagation();
+        startTaskIdEdit(taskId);
+      }
+    });
     document.addEventListener('click', async e => {
       if (!e.target.closest('#statusMenu') && !e.target.closest('.statusbtn')) closeStatusMenu();
+
+      if (e.target.closest('.task-id-edit-editor')) { e.stopPropagation(); return; }
+      const taskIdLabel = e.target.closest('[data-task-id-edit]');
+      if (taskIdLabel) {
+        clearTimeout(taskIdClickTimer);
+        const pick = taskIdLabel.closest('[data-pick]');
+        taskIdClickTimer = pick ? setTimeout(() => {
+          F_sel = pick.dataset.pick;
+          F_compId = null;
+          drawerOpen = true;
+          renderMain();
+          taskIdClickTimer = null;
+        }, 250) : null;
+        e.stopPropagation();
+        return;
+      }
+      clearTimeout(taskIdClickTimer);
+      taskIdClickTimer = null;
+      const deleteTaskBtn = e.target.closest('[data-delete-task]');
+      if (deleteTaskBtn) { openDeleteTaskConfirmation(deleteTaskBtn.dataset.deleteTask); return; }
 
       const clashBtn = e.target.closest('[data-clash-msg]');
       if (clashBtn) {
@@ -3101,6 +3267,19 @@
       return;
     }
     storageMode = 'idb';
+    const savedWorkbookName = await kvGet('workbookName');
+    if (savedWorkbookName) {
+      try {
+        await loadFromDisk();
+        await enterApp(savedWorkbookName);
+        return;
+      } catch (err) {
+        await showGate();
+        if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
+        else toast(err.message, 'err');
+        return;
+      }
+    }
     await showGate();
   }
 

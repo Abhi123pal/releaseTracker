@@ -71,6 +71,14 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .btn.ghost:hover{background:var(--surface-2);border-color:var(--line-strong)}
 .btn.danger{background:var(--bad);color:#fff}
 .btn.danger:hover{background:#b91c1c}
+.btn.task-delete-btn{
+  background:rgba(220,38,38,.1);border:1px solid rgba(220,38,38,.2);color:#b91c1c;
+}
+.btn.task-delete-btn:hover{background:rgba(220,38,38,.18);border-color:rgba(220,38,38,.32)}
+:root[data-theme="dark"] .btn.task-delete-btn{
+  background:rgba(239,68,68,.14);border-color:rgba(248,113,113,.24);color:#fca5a5;
+}
+:root[data-theme="dark"] .btn.task-delete-btn:hover{background:rgba(239,68,68,.23);border-color:rgba(248,113,113,.38)}
 .hidden{display:none!important}
 .copy-helper{position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none}
 .gate .btn.ghost{background:var(--surface-2);color:var(--ink);border:1px solid var(--line-strong)}
@@ -176,6 +184,12 @@ header{
 .ritem{
   display:block;width:100%;text-align:left;background:transparent;color:var(--ink);
   padding:9px 11px;border-radius:10px;font-weight:500;border:1px solid transparent;
+}
+.ritem .rt{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.ritem .rt b{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ritem .release-count{
+  flex:0 0 auto;min-width:24px;padding:1px 7px;border-radius:999px;
+  background:var(--surface-2);color:var(--muted);text-align:center;font-size:12px;
 }
 .ritem:hover{background:var(--surface-2)}
 .ritem.sel{background:var(--brand-soft);border-color:var(--brand-ring)}
@@ -437,12 +451,11 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
 /* FEATURE: globalFind */
 .gfind-wrap{position:relative;flex:0 1 320px;min-width:190px}
 #globalFindInput{
-  padding:6px 12px;border-radius:9px;border:1px solid rgba(255,255,255,.28);
-  background:rgba(255,255,255,.16);color:#fff;font-size:12.5px;width:100%;
+  padding:6px 12px;border-radius:9px;border:1px solid var(--line-strong);
+  background:var(--card);color:var(--ink);font-size:12.5px;width:100%;
 }
-#globalFindInput::placeholder{color:rgba(255,255,255,.78)}
-#globalFindInput:focus{background:#fff;color:var(--ink);border-color:#fff;outline:none}
-#globalFindInput:focus::placeholder{color:var(--muted)}
+#globalFindInput::placeholder{color:var(--muted)}
+#globalFindInput:focus{background:var(--card);color:var(--ink);border-color:var(--brand-ring);outline:none}
 .gfind-drop{
   position:absolute;top:calc(100% + 6px);left:0;right:0;min-width:340px;max-width:92vw;
   max-height:420px;overflow:auto;background:var(--card);color:var(--ink);
@@ -458,6 +471,11 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
 .gf-item .gf-sub{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .gf-empty{padding:12px;text-align:center;color:var(--muted);font-size:12.5px}
 /* /FEATURE: globalFind */
+
+.task-id-edit{cursor:text}
+.task-id-edit-editor{display:inline-flex;align-items:center;gap:4px;vertical-align:middle}
+.task-id-edit-editor input{width:112px;padding:4px 7px;font-size:12.5px;font-weight:700}
+.task-id-edit-editor .btn.sm{padding:4px 7px;font-size:11.5px}
 
 /* Sidebar completed group & status badges */
 .rel-badge{
