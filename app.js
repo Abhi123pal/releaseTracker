@@ -42,6 +42,8 @@
   const MAX_NOTE_WARN = 30000;
   const NAME_RE = /^[A-Z0-9@#$]{1,8}$/;
   const IMG_TAG_RE = /\[img:([A-Za-z0-9_-]+)\]/g;
+  const FULLSCREEN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M9 21H3v-6"></path></svg>';
+  const EXIT_FULLSCREEN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3M21 8h-5V3M16 21v-5h5M8 16v5H3"></path></svg>';
 
   const LS_USER = 'releaseTracker.user';
   const LS_VIEW = 'releaseTracker.view';
@@ -79,8 +81,8 @@
   let F_status = '';
   let F_sel = null;            // selected task ID
   let F_compId = null;         // open component ID (if on component page)
+  let F_editCompNotes = false;
   let F_taskTab = 'components';// 'components' | 'analysis' | 'allchanges'
-  let taskViewFullscreen = false;
   let F_completedOpen = false;
   let view = 'list';
   let confirmStatus = true;
@@ -717,11 +719,65 @@
   }
 
   function openLightbox(src, alt) {
-    const ov = modal(`<div style="text-align:center"><img class="lightbox-img" src="${esc(src)}" alt="${esc(alt)}"><div class="dact"><button type="button" class="btn ghost sm" data-a="close">Close</button></div></div>`, true);
-    const done = () => { document.removeEventListener('keydown', kd); ov.remove(); };
-    const kd = e => { if (e.key === 'Escape') done(); };
+    const ov = modal(`<div class="lightbox-content">
+      <img class="lightbox-img" src="${esc(src)}" alt="${esc(alt)}">
+      <div class="dact">
+        <button type="button" class="btn ghost sm lightbox-fullscreen" data-lightbox-fullscreen aria-label="Full screen" title="Full screen"></button>
+        <button type="button" class="btn ghost sm" data-a="close">Close</button>
+      </div>
+    </div>`, true);
+    const content = ov.querySelector('.lightbox-content');
+    const fullscreenBtn = ov.querySelector('[data-lightbox-fullscreen]');
+    const updateFullscreenButton = () => {
+      const active = document.fullscreenElement === content;
+      const label = active ? 'Exit full screen' : 'Full screen';
+      fullscreenBtn.setAttribute('aria-label', label);
+      fullscreenBtn.title = label;
+      fullscreenBtn.innerHTML = active ? EXIT_FULLSCREEN_ICON : FULLSCREEN_ICON;
+    };
+    const done = async () => {
+      document.removeEventListener('keydown', kd);
+      document.removeEventListener('fullscreenchange', updateFullscreenButton);
+      if (document.fullscreenElement === content) {
+        try {
+          await document.exitFullscreen();
+        } catch (err) {
+          toast(`Could not exit full screen: ${err.message}`, 'err');
+        }
+      }
+      ov.remove();
+    };
+    const kd = e => {
+      if (e.key !== 'Escape') return;
+      if (document.fullscreenElement === content) {
+        document.exitFullscreen().catch(err => toast(`Could not exit full screen: ${err.message}`, 'err'));
+        return;
+      }
+      done();
+    };
+    fullscreenBtn.addEventListener('click', async () => {
+      try {
+        if (document.fullscreenElement === content) await document.exitFullscreen();
+        else if (typeof content.requestFullscreen === 'function') await content.requestFullscreen();
+        else throw new Error('Full screen is not supported by this browser.');
+      } catch (err) {
+        toast(`Could not change full screen: ${err.message}`, 'err');
+      }
+    });
     document.addEventListener('keydown', kd);
+    document.addEventListener('fullscreenchange', updateFullscreenButton);
+    updateFullscreenButton();
     ov.addEventListener('click', e => { if (e.target === ov || e.target.dataset.a === 'close') done(); });
+  }
+
+  function updateTaskFullscreenButton() {
+    const btn = $('[data-task-fullscreen]');
+    if (!btn) return;
+    const active = document.fullscreenElement === btn.closest('.dpanel');
+    const label = active ? 'Exit full screen' : 'Full screen';
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+    btn.innerHTML = active ? EXIT_FULLSCREEN_ICON : FULLSCREEN_ICON;
   }
 
   /* ================= GATE & CONNECT ================= */
@@ -1239,6 +1295,7 @@
       detail.innerHTML = renderComponentPageHtml(selTask, findComp(F_compId));
     } else {
       F_compId = null;
+      F_editCompNotes = false;
       detail.innerHTML = renderTaskPageHtml(selTask);
     }
   }
@@ -1335,18 +1392,16 @@
             <button type="button" class="btn ghost sm" data-copy-names="${esc(plain)}">📋 Copy all changes</button>
           </div>
           ${withNotes.map(c => `<div class="allch-item">
-            <div class="allch-head">${esc(c.type)}${c.env ? ` – ${esc(c.env)}` : ''} → ${esc(c.name)}</div>
+            <div class="allch-head">
+              <span>${esc(c.type)}${c.env ? ` – ${esc(c.env)}` : ''} → ${esc(c.name)}</span>
+              <button type="button" class="comp-note-edit" data-edit-notes-comp="${esc(c.id)}" title="Edit change notes" aria-label="Edit change notes for ${esc(c.name)}">✏️</button>
+            </div>
             <div class="allch-body">${renderRichNotesHtml(c.notes)}</div>
           </div>`).join('')}`;
       }
     }
 
-    const fullscreenLabel = taskViewFullscreen ? 'Exit full screen' : 'Full screen';
-    const fullscreenPath = taskViewFullscreen
-      ? 'M3 8h5V3M21 8h-5V3M16 21v-5h5M8 16v5H3'
-      : 'M8 3H3v5M16 3h5v5M21 16v5h-5M9 21H3v-6';
-
-    return `<div class="dpanel ${taskViewFullscreen ? 'dpanel-fullscreen' : ''}">
+    return `<div class="dpanel">
       <div class="dtitle">
         <h3><span>#${esc(t.id)}</span> ${esc(t.name || '(no name)')}</h3>
         <button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button>
@@ -1364,7 +1419,7 @@
         <button type="button" data-ttab="components" class="${F_taskTab === 'components' ? 'active' : ''}">Components</button>
         <button type="button" data-ttab="analysis" class="${F_taskTab === 'analysis' ? 'active' : ''}">Analysis</button>
         <button type="button" data-ttab="allchanges" class="${F_taskTab === 'allchanges' ? 'active' : ''}">All changes</button>
-        ${F_taskTab !== 'components' ? `<button type="button" class="task-view-fullscreen" data-task-fullscreen title="${fullscreenLabel}" aria-label="${fullscreenLabel}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${fullscreenPath}"></path></svg></button>` : ''}
+        ${F_taskTab !== 'components' ? `<button type="button" class="task-view-fullscreen" data-task-fullscreen title="Full screen" aria-label="Full screen">${FULLSCREEN_ICON}</button>` : ''}
       </div>
       ${tabBody}
     </div>`;
@@ -1375,6 +1430,7 @@
     const rel = relOfTask(t);
     const canTick = rel && rel.status === 'In Progress' && t.status === 'In Progress';
     const clashes = findClashes(c.type, c.env, c.name, t.id);
+    const editingNotes = F_editCompNotes;
     return `<div class="dpanel">
       <button type="button" class="comp-page-back" data-back-task>← Back to task #${esc(t.id)}</button>
       <div class="comp-page-head">
@@ -1383,12 +1439,14 @@
         <h3>${esc(c.name)}</h3>
       </div>
       ${clashes.map(h => `<div class="clash-box ${h.isOpen ? 'open' : 'done'}">${esc(clashText(h, c.name))}</div>`).join('')}
-      <h4 style="margin:12px 0 6px;font-size:11.5px;text-transform:uppercase;color:var(--muted)">Change notes</h4>
-      <div class="notes-view" id="compNotesView">${c.notes ? renderRichNotesHtml(c.notes) : '<span class="none">No change notes yet.</span>'}</div>
-      <textarea id="compNotesEdit" class="notes-edit hidden" data-comp-edit="${esc(c.id)}" placeholder="Describe what changed… Paste screenshots with Ctrl+V.">${esc(c.notes)}</textarea>
+      <div class="comp-notes-header">
+        <h4>Change notes</h4>
+        <button type="button" class="comp-note-edit ${editingNotes ? 'hidden' : ''}" id="btnEditCompNotes" title="Edit change notes" aria-label="Edit change notes">✏️</button>
+      </div>
+      <div class="notes-view ${editingNotes ? 'hidden' : ''}" id="compNotesView">${c.notes ? renderRichNotesHtml(c.notes) : '<span class="none">No change notes yet.</span>'}</div>
+      <textarea id="compNotesEdit" class="notes-edit ${editingNotes ? '' : 'hidden'}" data-comp-edit="${esc(c.id)}" placeholder="Describe what changed… Paste screenshots with Ctrl+V.">${esc(c.notes)}</textarea>
       <div class="dact-top">
-        <button type="button" class="btn sm" id="btnEditCompNotes">✏️ Edit</button>
-        <button type="button" class="btn sm hidden" id="btnSaveCompNotes">💾 Save</button>
+        <button type="button" class="btn sm ${editingNotes ? '' : 'hidden'}" id="btnSaveCompNotes">💾 Save</button>
         <span class="autosave-hint" id="compSaveHint"></span>
       </div>
     </div>`;
@@ -2235,6 +2293,7 @@
 
   /* ================= EVENT BINDING ================= */
   function bindEvents() {
+    document.addEventListener('fullscreenchange', updateTaskFullscreenButton);
     $('#btnTheme').addEventListener('click', () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'));
     $('#btnSettings').addEventListener('click', openSettings);
     $('#btnOpen').addEventListener('click', openExistingExcel);
@@ -2360,36 +2419,61 @@
 
       const sb = e.target.closest('.statusbtn');
       if (sb) { openStatusMenu(sb); return; }
-      if (e.target.closest('[data-close]')) { drawerOpen = false; F_compId = null; renderMain(); return; }
+      if (e.target.closest('[data-close]')) { drawerOpen = false; F_compId = null; F_editCompNotes = false; renderMain(); return; }
 
       const ttab = e.target.closest('[data-ttab]');
       if (ttab) {
         F_taskTab = ttab.dataset.ttab;
-        if (F_taskTab === 'components') taskViewFullscreen = false;
         renderMain();
         return;
       }
-      if (e.target.closest('[data-task-fullscreen]')) {
-        taskViewFullscreen = !taskViewFullscreen;
-        renderMain();
+      const taskFullscreenBtn = e.target.closest('[data-task-fullscreen]');
+      if (taskFullscreenBtn) {
+        const panel = taskFullscreenBtn.closest('.dpanel');
+        try {
+          if (document.fullscreenElement === panel) await document.exitFullscreen();
+          else if (typeof panel.requestFullscreen === 'function') await panel.requestFullscreen();
+          else throw new Error('Full screen is not supported by this browser.');
+        } catch (err) {
+          toast(`Could not change full screen: ${err.message}`, 'err');
+        }
         return;
       }
 
       const openComp = e.target.closest('[data-open-comp]');
       if (openComp) {
         F_compId = openComp.dataset.openComp;
+        F_editCompNotes = false;
         location.hash = `#/task/${encodeURIComponent(F_sel)}/comp/${encodeURIComponent(F_compId)}`;
         renderMain(); return;
       }
       if (e.target.closest('[data-back-task]')) {
         if (activeEditorSaveFn) { await activeEditorSaveFn(); activeEditorSaveFn = null; }
-        F_compId = null; location.hash = ''; renderMain(); return;
+        F_compId = null; F_editCompNotes = false; location.hash = ''; renderMain(); return;
       }
 
       // Component notes edit/save
+      const editNotesBtn = e.target.closest('[data-edit-notes-comp]');
+      if (editNotesBtn) {
+        const c = findComp(editNotesBtn.dataset.editNotesComp);
+        const t = c && findTask(c.taskId);
+        if (!c || !t) return;
+        const rel = relOfTask(t);
+        if (rel && rel.status !== 'In Progress') { alertBox('Read-only', relBlockedMsg(rel, 'changes')); return; }
+        F_rel = t.release;
+        F_sel = t.id;
+        F_compId = c.id;
+        F_taskTab = 'components';
+        F_editCompNotes = true;
+        drawerOpen = true;
+        renderAll();
+        $('#compNotesEdit').focus();
+        return;
+      }
       if (e.target.closest('#btnEditCompNotes')) {
         const t = findTask(F_sel), rel = relOfTask(t);
         if (rel && rel.status !== 'In Progress') { alertBox('Read-only', relBlockedMsg(rel, 'changes')); return; }
+        F_editCompNotes = true;
         $('#compNotesView').classList.add('hidden');
         const ed = $('#compNotesEdit'); ed.classList.remove('hidden'); ed.focus();
         $('#btnEditCompNotes').classList.add('hidden');
@@ -2400,7 +2484,7 @@
         const ed = $('#compNotesEdit'), cid = ed.dataset.compEdit;
         if (ed.value.length > MAX_NOTE_WARN) toast('Note is approaching Excel 32,767 char limit.', 'warn');
         await commit(() => { const c = findComp(cid); if (c) { c.notes = ed.value; c.updated = nowStr(); } });
-        activeEditorSaveFn = null; renderMain(); toast('Notes saved.', 'ok'); return;
+        activeEditorSaveFn = null; F_editCompNotes = false; renderMain(); toast('Notes saved.', 'ok'); return;
       }
 
       // Analysis edit/save

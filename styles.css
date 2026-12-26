@@ -266,7 +266,7 @@ header{
 
 /* detail panel */
 .dpanel{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:20px 22px}
-.dpanel-fullscreen{
+.dpanel:fullscreen{
   position:fixed;inset:0;z-index:250;width:100vw;height:100vh;height:100dvh;
   overflow:auto;margin:0;border:0;border-radius:0;padding:clamp(14px,3vw,32px);
 }
@@ -509,7 +509,7 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
   display:inline-flex;align-items:center;justify-content:center;
 }
 .dtabs .task-view-fullscreen:hover{color:var(--ink);border-color:var(--brand-ring)}
-.task-view-fullscreen svg{display:block;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.task-view-fullscreen svg,.lightbox-fullscreen svg{display:block;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .dact-top{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
 .comp-counts{font-size:12.5px;color:var(--muted);margin:8px 0 10px;display:flex;flex-wrap:wrap;gap:6px 12px}
 .comp-counts b{color:var(--ink)}
@@ -567,6 +567,13 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
 .comp-page-back:hover{text-decoration:underline}
 .comp-page-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
 .comp-page-head h3{margin:0;font-family:Consolas,ui-monospace,SFMono-Regular,monospace;font-size:18px;word-break:break-all}
+.comp-notes-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:12px 0 6px}
+.comp-notes-header h4{margin:0;font-size:11.5px;text-transform:uppercase;color:var(--muted)}
+.comp-note-edit{
+  display:inline-flex;align-items:center;justify-content:center;flex:none;width:30px;height:30px;
+  padding:0;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font-size:15px;
+}
+.comp-note-edit:hover{background:var(--surface-2);border-color:var(--line-strong)}
 .notes-view{
   background:var(--surface-2);border:1px solid var(--line);border-radius:10px;
   padding:12px 14px;min-height:90px;white-space:pre-wrap;word-break:break-word;font-size:13.5px;line-height:1.55;
@@ -585,9 +592,11 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
 /* All changes tab */
 .allch-item{border:1px solid var(--line);border-radius:9px;margin-bottom:10px;overflow:hidden}
 .allch-head{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
   background:var(--surface-2);padding:7px 11px;font-size:12.5px;font-weight:700;
   border-bottom:1px solid var(--line);font-family:Consolas,ui-monospace,SFMono-Regular,monospace;
 }
+.allch-head>span{min-width:0;word-break:break-word}
 .allch-body{padding:10px 12px;white-space:pre-wrap;word-break:break-word;font-size:13px}
 
 /* Add changes tag box + ghost autocomplete */
@@ -661,7 +670,16 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
 }
 
 /* Lightbox */
+.lightbox-content{text-align:center}
+.lightbox-content .dact{justify-content:center}
 .lightbox-img{max-width:92vw;max-height:84vh;border-radius:8px;display:block;margin:auto}
+.lightbox-content:fullscreen{
+  width:100%;height:100%;min-height:100vh;overflow:auto;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  padding:24px;background:#000;color:#fff;
+}
+.lightbox-content:fullscreen .lightbox-img{max-width:95vw;max-height:calc(100vh - 100px)}
+.lightbox-fullscreen{display:inline-flex;align-items:center;justify-content:center}
 
 /* Copy task checklist */
 .copy-opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px 12px;margin-top:8px}
