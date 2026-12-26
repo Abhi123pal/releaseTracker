@@ -1,2 +1,2 @@
 # releaseTracker
-Realease tracker for developers to track the changes
+Release tracker for developers to track the changes
