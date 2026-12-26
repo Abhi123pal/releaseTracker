@@ -80,6 +80,7 @@
   let F_sel = null;            // selected task ID
   let F_compId = null;         // open component ID (if on component page)
   let F_taskTab = 'components';// 'components' | 'analysis' | 'allchanges'
+  let taskViewFullscreen = false;
   let F_completedOpen = false;
   let view = 'list';
   let confirmStatus = true;
@@ -1081,7 +1082,8 @@
   }
 
   function renderSidebar() {
-    const vis = visibleReleases();
+    const query = norm($('#search').value);
+    const vis = visibleReleases().filter(r => !query || norm(r.name).startsWith(query));
     const open = vis.filter(r => r.status !== 'Completed').reverse(); // newest first
     const comp = vis.filter(r => r.status === 'Completed').reverse();
     const renderItem = r => {
@@ -1096,8 +1098,9 @@
 
     const allCnt = state.tasks.filter(ownerMatch).length;
     let h = `<button type="button" class="ritem ${F_rel === '__all' ? 'on' : ''}" data-rel="__all">
-      <div class="rt"><b>All releases</b><span>${allCnt}</span></div>
+      <div class="rt"><b>All releases : </b><span > ${allCnt} </span></div>
     </button>`;
+    if (query && !vis.length) h += `<div class="none">No matching releases.</div>`;
     h += open.map(renderItem).join('');
     if (comp.length) {
       h += `<button type="button" class="side-group-toggle" id="btnToggleComp">
@@ -1112,7 +1115,7 @@
     const sel = $('#fReleaseSel');
     const vis = visibleReleases();
     sel.innerHTML = [
-      `<option value="__all">All releases</option>`,
+      `<option value="__all">All releases </option>`,
       ...vis.map(r => `<option value="${esc(r.name)}">${esc(r.name)} (${esc(r.status)})</option>`),
       `<option value="__new_rel">＋ New release</option>`
     ].join('');
@@ -1120,16 +1123,10 @@
   }
 
   function getFilteredTasks() {
-    const q = $('#search').value.trim().toLowerCase();
     return state.tasks
       .filter(ownerMatch)
       .filter(t => F_rel === '__all' || !F_rel || norm(t.release) === norm(F_rel))
       .filter(t => !F_status || t.status === F_status)
-      .filter(t => {
-        if (!q) return true;
-        const cnames = compsOfTask(t.id).map(c => c.name).join(' ');
-        return `${t.id} ${t.name} ${t.desc} ${t.status} ${cnames}`.toLowerCase().includes(q);
-      })
       .sort((a, b) => natural(a.id, b.id));
   }
 
@@ -1160,7 +1157,7 @@
           ${barHtml(rp.pct, rp.total)}
         </div>`;
     } else {
-      $('#mhead').innerHTML = `<div class="mhead-row"><h2>All releases</h2></div>`;
+      $('#mhead').innerHTML = `<div class="mhead-row"><h2>All releases </h2></div>`;
     }
 
     // View toggle active state
@@ -1172,6 +1169,10 @@
     const mbody = $('#mbody');
     const inline = view === 'list' && window.innerWidth >= 1000;
     mbody.className = inline ? 'mbody m-inline' : 'mbody';
+    const taskRemarksHtml = t => {
+      const remarks = String(t.remarks || '').trim();
+      return remarks ? `<div class="task-remarks-preview" title="${esc(remarks)}"><b>Remarks:</b> ${esc(remarks)}</div>` : '';
+    };
 
     if (view === 'board' && FEATURES.boardView) {
       content.innerHTML = `<div class="board">${TASK_STATUSES.map(s => {
@@ -1182,6 +1183,7 @@
             return `<div class="bcard ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" draggable="true" data-card="${esc(t.id)}" data-pick="${esc(t.id)}">
               <div class="trow"><span class="tid">#${esc(t.id)}</span><span class="tag">${esc(t.user || '—')}</span></div>
               <div class="tdesc">${esc(t.name || t.desc || '(no name)')}</div>
+              ${taskRemarksHtml(t)}
               ${barHtml(p.pct, p.total)}
             </div>`;
           }).join('') || `<div class="none">Drop a task here</div>`}
@@ -1194,7 +1196,7 @@
         const dn = cs.filter(c => c.done).length;
         return `<td class="ec ${dn === cs.length ? 'on' : ''}">${dn === cs.length ? '✓' : `${dn}/${cs.length}`}</td>`;
       };
-      content.innerHTML = `<div class="twrap"><table><thead><tr><th>TASK</th><th>NAME</th><th>OWNER</th><th>STATUS</th><th>PROGRESS</th>${ENVS.map(e => `<th class="ec">${e}</th>`).join('')}</tr></thead><tbody>
+      content.innerHTML = `<div class="twrap"><table><thead><tr><th>TASK</th><th>NAME</th><th>OWNER</th><th>STATUS</th><th>PROGRESS</th><th>REMARKS</th>${ENVS.map(e => `<th class="ec">${e}</th>`).join('')}</tr></thead><tbody>
         ${tasks.map(t => {
           const p = taskProgress(t);
           return `<tr class="trw ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" data-pick="${esc(t.id)}">
@@ -1203,6 +1205,7 @@
             <td>${esc(t.user || '—')}</td>
             <td><button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button></td>
             <td>${barHtml(p.pct, p.total)}</td>
+            <td>${taskRemarksHtml(t)}</td>
             ${ENVS.map(e => envCell(t, e)).join('')}
           </tr>`;
         }).join('')}
@@ -1214,6 +1217,7 @@
             return `<div class="tcard ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" data-pick="${esc(t.id)}">
               <div class="trow"><span class="tid">#${esc(t.id)}</span><button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button></div>
               <div class="tdesc">${esc(t.name || t.desc || '(no name)')}</div>
+              ${taskRemarksHtml(t)}
               ${barHtml(p.pct, p.total)}
             </div>`;
           }).join('')
@@ -1305,7 +1309,8 @@
         </div>
         <div class="comp-counts">${countParts}</div>
         ${sections}${jclHtml}${otherSecs}
-        ${!comps.length ? `<div class="none">No components yet. Click <b>＋ Add changes</b> to paste programs and JCLs under tags.</div>` : ''}`;
+        ${!comps.length ? `<div class="none">No components yet. Click <b>＋ Add changes</b> to paste programs and JCLs under tags.</div>` : ''}
+        ${String(t.remarks || '').trim() ? `<div class="comp-sec task-remarks"><div class="comp-sec-head">Remarks</div><div class="task-remarks-body">${esc(t.remarks)}</div></div>` : ''}`;
     } else if (F_taskTab === 'analysis') {
       if (!isOwnerOfTask(t)) {
         tabBody = `<div class="notes-view none">Analysis is visible to the task owner.</div>`;
@@ -1336,7 +1341,12 @@
       }
     }
 
-    return `<div class="dpanel">
+    const fullscreenLabel = taskViewFullscreen ? 'Exit full screen' : 'Full screen';
+    const fullscreenPath = taskViewFullscreen
+      ? 'M3 8h5V3M21 8h-5V3M16 21v-5h5M8 16v5H3'
+      : 'M8 3H3v5M16 3h5v5M21 16v5h-5M9 21H3v-6';
+
+    return `<div class="dpanel ${taskViewFullscreen ? 'dpanel-fullscreen' : ''}">
       <div class="dtitle">
         <h3><span>#${esc(t.id)}</span> ${esc(t.name || '(no name)')}</h3>
         <button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button>
@@ -1354,6 +1364,7 @@
         <button type="button" data-ttab="components" class="${F_taskTab === 'components' ? 'active' : ''}">Components</button>
         <button type="button" data-ttab="analysis" class="${F_taskTab === 'analysis' ? 'active' : ''}">Analysis</button>
         <button type="button" data-ttab="allchanges" class="${F_taskTab === 'allchanges' ? 'active' : ''}">All changes</button>
+        ${F_taskTab !== 'components' ? `<button type="button" class="task-view-fullscreen" data-task-fullscreen title="${fullscreenLabel}" aria-label="${fullscreenLabel}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${fullscreenPath}"></path></svg></button>` : ''}
       </div>
       ${tabBody}
     </div>`;
@@ -1699,7 +1710,6 @@
         <div class="full"><label for="etDesc">Description</label><textarea id="etDesc" rows="2">${esc(t.desc)}</textarea></div>
         <div><label for="etUser">Assigned To</label><input id="etUser" value="${esc(t.user)}"></div>
         <div><label for="etStatus">Status</label><select id="etStatus">${TASK_STATUSES.map(s => `<option ${t.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
-        <div class="full"><label for="etRemarks">Remarks</label><textarea id="etRemarks" rows="2">${esc(t.remarks)}</textarea></div>
         <div><label for="etCOBOL">COBOL</label><textarea id="etCOBOL" ${compRO ? 'readonly' : ''}>${esc(namesOf('COBOL'))}</textarea></div>
         <div><label for="etCOPYBOOK">Copybooks</label><textarea id="etCOPYBOOK" ${compRO ? 'readonly' : ''}>${esc(namesOf('COPYBOOK'))}</textarea></div>
         <div class="full jclgroup">
@@ -1713,6 +1723,7 @@
         </div>
         <div><label for="etFILES">Files / Datasets</label><textarea id="etFILES" ${compRO ? 'readonly' : ''}>${esc(namesOf('FILES'))}</textarea></div>
         <div><label for="etCOMPILE">Compile</label><textarea id="etCOMPILE" ${compRO ? 'readonly' : ''}>${esc(namesOf('COMPILE'))}</textarea></div>
+        <div class="full"><label for="etRemarks">Remarks</label><textarea id="etRemarks" rows="2">${esc(t.remarks)}</textarea></div>
       </div>
       ${compRO ? `<div class="hint err" style="margin-top:8px">${esc(relBlockedMsg(rel, 'changes'))}</div>` : ''}
       <div class="dact">
@@ -2262,7 +2273,7 @@
       if (e.target.value === '__new_rel') { e.target.value = F_rel || '__all'; openNewReleaseDialog(); return; }
       F_rel = e.target.value; F_sel = null; F_compId = null; drawerOpen = false; renderAll();
     });
-    $('#search').addEventListener('input', renderMain);
+    $('#search').addEventListener('input', renderSidebar);
     $('#fStatusSel').addEventListener('change', e => { F_status = e.target.value; renderMain(); });
     $('#btnRefresh').addEventListener('click', async () => {
       try { await loadFromDisk(); renderAll(); toast('Reloaded from Excel.', 'ok'); }
@@ -2352,7 +2363,17 @@
       if (e.target.closest('[data-close]')) { drawerOpen = false; F_compId = null; renderMain(); return; }
 
       const ttab = e.target.closest('[data-ttab]');
-      if (ttab) { F_taskTab = ttab.dataset.ttab; renderMain(); return; }
+      if (ttab) {
+        F_taskTab = ttab.dataset.ttab;
+        if (F_taskTab === 'components') taskViewFullscreen = false;
+        renderMain();
+        return;
+      }
+      if (e.target.closest('[data-task-fullscreen]')) {
+        taskViewFullscreen = !taskViewFullscreen;
+        renderMain();
+        return;
+      }
 
       const openComp = e.target.closest('[data-open-comp]');
       if (openComp) {
@@ -2404,7 +2425,6 @@
     document.addEventListener('change', async e => {
       if (e.target.id === 'relStatusSel') {
         const ns = e.target.value;
-        const curRel = findRelease(F_rel);
         if (ns === 'Completed') {
           await markReleaseDone(F_rel);
           const updated = findRelease(F_rel);

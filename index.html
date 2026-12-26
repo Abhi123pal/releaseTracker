@@ -45,18 +45,12 @@
   </div>
 </header>
 
-<div id="modeBanner" class="mode-banner hidden" role="region" aria-label="Save mode information">
-  <span id="modeBannerText"></span>
-  <button type="button" id="btnBannerExport" class="btn sm hidden">⬇ Export .xlsx</button>
-  <button type="button" id="btnBannerDismiss" class="banner-x" aria-label="Dismiss message">✕</button>
-</div>
-
 <!-- Connect Excel Gate -->
 <main class="page" id="gatePage">
-  <div id="gate" class="card gate">
-    <div class="gate-badge" id="gateBadge">Schema 2 Excel Tracker</div>
+  <div class="card gate">
+    <div class="gate-badge" id="gateBadge"> Excel Tracker</div>
     <h1 id="gateTitle">Connect your Excel database</h1>
-    <p id="gateText">Choose a Schema 2 Excel workbook (<code>.xlsx</code>) to manage releases, tasks, components, change notes, and screenshots.</p>
+    <p id="gateText">Choose a Excel workbook with current schema (<code>.xlsx</code>) to manage releases, tasks, components, change notes, and screenshots.</p>
     <div class="row">
       <button id="btnReconnect" type="button" class="btn hidden">▶ Continue with last file</button>
       <button id="btnOpen" type="button" class="btn ghost">📂 Open existing Excel</button>
@@ -64,7 +58,6 @@
     </div>
     <div id="gateModeCard" class="gate-mode hidden"></div>
     <div id="gateWarn" class="gate-warn hidden" role="alert"></div>
-    <p id="gateMsg" class="gate-msg"></p>
     <input type="file" id="fileFallback" accept=".xlsx" class="hidden">
   </div>
 </main>
@@ -78,8 +71,12 @@
         <h5>RELEASES</h5>
         <button type="button" id="btnQuickAddRel" class="side-add" title="New release" aria-label="New release">＋</button>
       </div>
+      <div class="side-search">
+        <label for="search" class="flbl">Filter releases</label>
+        <input id="search" type="search" class="srch" placeholder="Search releases…" autocomplete="off">
+      </div>
       <div id="relList" role="navigation" aria-label="Releases list"></div>
-      <div class="sidefoot"><kbd>/</kbd> filter &nbsp; <kbd>Ctrl+K</kbd> find<br><kbd>N</kbd> new task &nbsp; <kbd>↑</kbd><kbd>↓</kbd> move &nbsp; <kbd>Esc</kbd> back</div>
+     <div class="sidefoot"><span>&copy;</span> Abhinav Pal</div>
     </aside>
 
     <div class="mainp">
@@ -90,10 +87,6 @@
           <div class="fctl">
             <label for="fReleaseSel" class="flbl">Release</label>
             <select id="fReleaseSel" aria-label="Select release"></select>
-          </div>
-          <div class="fctl srch-wrap">
-            <label for="search" class="flbl">Filter</label>
-            <input id="search" type="search" class="srch" placeholder="Filter this release…" autocomplete="off">
           </div>
           <div class="fctl">
             <label for="fStatusSel" class="flbl">Status</label>
