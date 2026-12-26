@@ -2144,20 +2144,53 @@
     return holder.innerHTML;
   }
 
+  function copyRichHtml(html) {
+    const holder = document.createElement('div');
+    holder.className = 'copy-helper';
+    holder.contentEditable = 'true';
+    holder.innerHTML = html;
+    document.body.appendChild(holder);
+    const selection = window.getSelection();
+    const previousRanges = selection ? [...Array(selection.rangeCount)].map((_, i) => selection.getRangeAt(i).cloneRange()) : [];
+    let copied = false;
+    try {
+      if (!selection) return false;
+      holder.focus();
+      const range = document.createRange();
+      range.selectNodeContents(holder);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      copied = document.execCommand('copy');
+    } finally {
+      selection?.removeAllRanges();
+      previousRanges.forEach(range => selection?.addRange(range));
+      holder.remove();
+    }
+    return copied;
+  }
+
   async function copyTaskExport(preview, destination) {
     const selected = Object.fromEntries([...preview.querySelectorAll('[data-export-section]')].map(input => [input.dataset.exportSection, input.checked]));
     const t = findTask(preview.dataset.taskId);
     if (!t) throw new Error('The task is no longer available.');
     const content = buildTaskExport(t, selected);
     if (!content.html) return toast('Select at least one section to export.', 'warn');
-    const html = await taskExportHtmlWithImages(content.html);
+    const htmlBlob = taskExportHtmlWithImages(content.html).then(html => new Blob([html], { type: 'text/html' }));
     try {
-      await navigator.clipboard.write([new ClipboardItem({
-        'text/html': new Blob([html], { type: 'text/html' }),
+      const item = new ClipboardItem({
+        'text/html': htmlBlob,
         'text/plain': new Blob([content.text], { type: 'text/plain' })
-      })]);
+      });
+      await navigator.clipboard.write([item]);
     } catch (err) {
-      if (content.html.includes('data-img-id=')) throw new Error(`Could not copy the selected screenshots: ${err.message}`);
+      if (content.html.includes('data-img-id=')) {
+        const html = await htmlBlob;
+        if (copyRichHtml(await html.text())) {
+          toast(destination === 'onenote' ? 'Copied. Paste it into OneNote.' : 'Task details copied.', 'ok');
+          return;
+        }
+        throw new Error(`Could not copy the selected screenshots: ${err.message}`);
+      }
       if (!await copyText(content.text)) throw new Error(`Copy failed: ${err.message}`);
     }
     toast(destination === 'onenote' ? 'Copied. Paste it into OneNote.' : 'Task details copied.', 'ok');
