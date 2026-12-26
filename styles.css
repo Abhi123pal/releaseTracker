@@ -218,12 +218,8 @@ header{
   margin:6px 0 8px;overflow:hidden;text-overflow:ellipsis;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
 }
-.task-remarks-preview{
-  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
-  margin:5px 0 8px;color:var(--muted);font-size:12px;white-space:pre-wrap;word-break:break-word;
-}
-.task-remarks-preview b{color:var(--ink)}
 .tag{font-size:11px;color:var(--muted);background:var(--surface-2);border:1px solid var(--line);padding:1px 7px;border-radius:999px;white-space:nowrap}
+.tag.new-tag{color:var(--brand-dark);background:var(--brand-soft);border-color:var(--brand-ring);font-weight:700}
 
 /* progress / badges */
 .prog{display:flex;align-items:center;gap:8px;width:100%}
@@ -629,6 +625,8 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
 }
 .preview-pane h4{margin:0 0 6px;font-size:11.5px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
 .prev-grp{margin-bottom:8px}
+.prev-env{margin:5px 0 2px;padding:2px 6px;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase}
+.prev-new-label{margin:4px 0 0;padding-left:6px;color:var(--brand-dark);font-size:11.5px;font-weight:700}
 .prev-item{display:flex;align-items:center;gap:6px;font-family:Consolas,ui-monospace,SFMono-Regular,monospace;font-size:12px;padding:1px 0}
 .prev-skip{color:var(--muted);text-decoration:line-through}
 .prev-err{color:var(--bad);font-size:12px;margin:3px 0}
@@ -669,6 +667,8 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
 .task-export-components{list-style:none;padding:0;margin:0;display:grid;gap:7px}
 .task-export-components li{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
 .task-export-check{font-size:16px}
+.task-export-component-group+.task-export-component-group{margin-top:12px}
+.task-export-component-group h3{margin:0 0 6px}
 .task-export-change+.task-export-change{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
 .task-export-rich{white-space:pre-wrap;word-break:break-word}
 .task-export-rich .notes-img{max-width:100%;max-height:520px;object-fit:contain}

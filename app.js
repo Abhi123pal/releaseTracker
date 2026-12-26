@@ -17,16 +17,18 @@
   const REL_HEAD  = ['Release No', 'Status', 'Notes', 'Created', 'Completed On'];
   const USER_HEAD = ['User', 'Added'];
   const TASK_HEAD = ['Release No', 'Task ID', 'User', 'Task Name', 'Description', 'Analysis', 'Remarks', 'Status', 'Last Updated'];
-  const COMP_HEAD = ['Comp ID', 'Task ID', 'Type', 'Env', 'Name', 'Done', 'Change Notes', 'Added', 'Updated'];
+  const COMP_HEAD = ['Comp ID', 'Task ID', 'Type', 'Env', 'Name', 'New', 'Done', 'Change Notes', 'Added', 'Updated'];
   const IMG_HEAD  = ['Image ID', 'Task ID', 'Where', 'File Name', 'Added By', 'Added On', 'Deleted'];
 
   const ENVS = ['DWLG', 'DDLG', 'DILG', 'PROD'];
   const ENV_LETTER = { DWLG: 'W', DDLG: 'D', DILG: 'I', PROD: 'P' };
-  const COMP_TYPES = ['COBOL', 'COPYBOOK', 'JCL', 'FILES', 'COMPILE'];
-  const CLASH_TYPES = new Set(['COBOL', 'COPYBOOK', 'JCL', 'FILES']);
+  const COMP_TYPES = ['COBOL', 'COPYBOOK', 'JCL', 'TABLE', 'FILES', 'COMPILE'];
+  const CLASH_TYPES = new Set(['COBOL', 'COPYBOOK', 'JCL', 'TABLE', 'FILES']);
   const TYPE_LABEL = {
-    COBOL: 'COBOL', COPYBOOK: 'Copybook', JCL: 'JCL', FILES: 'Files', COMPILE: 'Compile'
+    COBOL: 'COBOL', COPYBOOK: 'Copybook', JCL: 'JCL', TABLE: 'Table', FILES: 'Files', COMPILE: 'Compile'
   };
+  const componentNewLabel = type => `Create new ${type === 'FILES' ? 'File' : TYPE_LABEL[type] || type}`;
+  const componentExportTitle = c => `${c.isNew ? componentNewLabel(c.type) : TYPE_LABEL[c.type] || c.type}${c.env ? ` – ${c.env}` : ''}`;
   const REL_STATUSES = ['Upcoming', 'In Progress', 'On Hold', 'Completed'];
   const TASK_STATUSES = ['Not Started', 'In Progress', 'Completed', 'On Hold'];
   const TASK_STATUS_SET = new Set(TASK_STATUSES);
@@ -414,9 +416,10 @@
         if (!id || !taskId || !COMP_TYPES.includes(type) || !nameRaw) return;
         const env = type === 'JCL' ? String(r['Env'] ?? '').trim().toUpperCase() : '';
         const name = type === 'FILES' ? nameRaw : nameRaw.toUpperCase();
+        const isNew = String(r['New'] ?? '').trim().toUpperCase() === 'TRUE';
         const done = String(r['Done'] ?? '').trim().toUpperCase() === 'TRUE';
         out.components.push({
-          id, taskId, type, env, name, done,
+          id, taskId, type, env, name, isNew, done,
           notes: String(r['Change Notes'] ?? ''),
           added: String(r['Added'] ?? ''),
           updated: String(r['Updated'] ?? '')
@@ -455,7 +458,7 @@
     addSheet('Releases', REL_HEAD, state.releases.map(r => [r.name, r.status, r.notes, r.created, r.completedOn || '']), [18, 14, 34, 22, 22]);
     addSheet('Users', USER_HEAD, state.users.map(u => [u.name, u.created]), [24, 22]);
     addSheet('Tasks', TASK_HEAD, state.tasks.map(t => [t.release, t.id, t.user, t.name, t.desc, t.analysis, t.remarks, t.status, t.updated]), [16, 10, 16, 28, 36, 36, 30, 14, 22]);
-    addSheet('Components', COMP_HEAD, state.components.map(c => [c.id, c.taskId, c.type, c.env, c.name, c.done ? 'TRUE' : 'FALSE', c.notes, c.added, c.updated]), [10, 10, 12, 8, 28, 8, 46, 22, 22]);
+    addSheet('Components', COMP_HEAD, state.components.map(c => [c.id, c.taskId, c.type, c.env, c.name, c.isNew ? 'TRUE' : 'FALSE', c.done ? 'TRUE' : 'FALSE', c.notes, c.added, c.updated]), [10, 10, 12, 8, 28, 8, 8, 46, 22, 22]);
     addSheet('Images', IMG_HEAD, state.images.map(i => [i.id, i.taskId, i.where, i.fileName, i.addedBy, i.addedOn, i.deleted ? 'TRUE' : 'FALSE']), [16, 10, 22, 20, 16, 22, 9]);
 
     // Preserve unknown user sheets (except old read-only release tabs we rewrite below)
@@ -474,8 +477,8 @@
         const relTaskIds = new Set(state.tasks.filter(t => norm(t.release) === norm(r.name)).map(t => norm(t.id)));
         const rows = state.components
           .filter(c => relTaskIds.has(norm(c.taskId)))
-          .map(c => [c.taskId, c.type, c.env, c.name, c.done ? 'TRUE' : 'FALSE']);
-        addSheet(nm, ['Task ID', 'Type', 'Env', 'Name', 'Done'], rows, [10, 12, 8, 30, 8]);
+          .map(c => [c.taskId, c.type, c.env, c.name, c.isNew ? 'TRUE' : 'FALSE', c.done ? 'TRUE' : 'FALSE']);
+        addSheet(nm, ['Task ID', 'Type', 'Env', 'Name', 'New', 'Done'], rows, [10, 12, 8, 30, 8, 8]);
       });
     }
     // /FEATURE: releaseTabs
@@ -1034,6 +1037,7 @@
     let curType = null;
     let curEnvs = [];
     let inJcl = false;
+    let curIsNew = false;
     const items = [];
     const errors = [];
     const warnings = [];
@@ -1050,15 +1054,21 @@
         const envToks = [];
         let handled = true;
         for (const t of lowerToks) {
-          if (t === '#cobol') { curType = 'COBOL'; inJcl = false; curEnvs = []; }
-          else if (t === '#copybook' || t === '#copybooks') { curType = 'COPYBOOK'; inJcl = false; curEnvs = []; }
-          else if (t === '#files' || t === '#file') { curType = 'FILES'; inJcl = false; curEnvs = []; }
-          else if (t === '#compile') { curType = 'COMPILE'; inJcl = false; curEnvs = []; }
-          else if (t === '#jcl') { curType = 'JCL'; inJcl = true; curEnvs = []; }
-          else if (t === '#dwlg') envToks.push('DWLG');
-          else if (t === '#ddlg') envToks.push('DDLG');
-          else if (t === '#dilg') envToks.push('DILG');
-          else if (t === '#prod' || t === '#dplg') envToks.push('PROD');
+          if (t === '#cobol') { curType = 'COBOL'; inJcl = false; curEnvs = []; curIsNew = false; }
+          else if (t === '#copybook' || t === '#copybooks') { curType = 'COPYBOOK'; inJcl = false; curEnvs = []; curIsNew = false; }
+          else if (t === '#table') { curType = 'TABLE'; inJcl = false; curEnvs = []; curIsNew = false; }
+          else if (t === '#files' || t === '#file') { curType = 'FILES'; inJcl = false; curEnvs = []; curIsNew = false; }
+          else if (t === '#compile') { curType = 'COMPILE'; inJcl = false; curEnvs = []; curIsNew = false; }
+          else if (t === '#jcl') { curType = 'JCL'; inJcl = true; curEnvs = []; curIsNew = false; }
+          else if (t === '#new') {
+            if (!curType) {
+              errors.push(`Line ${lineNo}: Add a component tag before #new.`);
+              curEnvs = []; inJcl = false; curIsNew = false; handled = false;
+            } else curIsNew = true;
+          } else if (t === '#dwlg') { envToks.push('DWLG'); curIsNew = false; }
+          else if (t === '#ddlg') { envToks.push('DDLG'); curIsNew = false; }
+          else if (t === '#dilg') { envToks.push('DILG'); curIsNew = false; }
+          else if (t === '#prod' || t === '#dplg') { envToks.push('PROD'); curIsNew = false; }
           else {
             errors.push(`Line ${lineNo}: Unknown tag ${toks[lowerToks.indexOf(t)]}`);
             curType = null; curEnvs = []; inJcl = false; handled = false;
@@ -1081,7 +1091,7 @@
 
       if (curType === 'FILES') {
         const k = `FILES||${line.toLowerCase()}`;
-        if (!seen.has(k)) { seen.add(k); items.push({ type: 'FILES', env: '', name: line }); }
+        if (!seen.has(k)) { seen.add(k); items.push({ type: 'FILES', env: '', name: line, isNew: curIsNew }); }
         return;
       }
 
@@ -1091,11 +1101,11 @@
         if (curType === 'JCL') {
           curEnvs.forEach(env => {
             const k = `JCL|${env}|${nm}`;
-            if (!seen.has(k)) { seen.add(k); items.push({ type: 'JCL', env, name: nm }); }
+            if (!seen.has(k)) { seen.add(k); items.push({ type: 'JCL', env, name: nm, isNew: curIsNew }); }
           });
         } else {
           const k = `${curType}||${nm}`;
-          if (!seen.has(k)) { seen.add(k); items.push({ type: curType, env: '', name: nm }); }
+          if (!seen.has(k)) { seen.add(k); items.push({ type: curType, env: '', name: nm, isNew: curIsNew }); }
         }
       });
     });
@@ -1225,11 +1235,6 @@
     const mbody = $('#mbody');
     const inline = view === 'list' && window.innerWidth >= 1000;
     mbody.className = inline ? 'mbody m-inline' : 'mbody';
-    const taskRemarksHtml = t => {
-      const remarks = String(t.remarks || '').trim();
-      return remarks ? `<div class="task-remarks-preview" title="${esc(remarks)}"><b>Remarks:</b> ${esc(remarks)}</div>` : '';
-    };
-
     if (view === 'board' && FEATURES.boardView) {
       content.innerHTML = `<div class="board">${TASK_STATUSES.map(s => {
         const cs = tasks.filter(t => t.status === s);
@@ -1239,7 +1244,6 @@
             return `<div class="bcard ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" draggable="true" data-card="${esc(t.id)}" data-pick="${esc(t.id)}">
               <div class="trow"><span class="tid">#${esc(t.id)}</span><span class="tag">${esc(t.user || '—')}</span></div>
               <div class="tdesc">${esc(t.name || t.desc || '(no name)')}</div>
-              ${taskRemarksHtml(t)}
               ${barHtml(p.pct, p.total)}
             </div>`;
           }).join('') || `<div class="none">Drop a task here</div>`}
@@ -1252,7 +1256,7 @@
         const dn = cs.filter(c => c.done).length;
         return `<td class="ec ${dn === cs.length ? 'on' : ''}">${dn === cs.length ? '✓' : `${dn}/${cs.length}`}</td>`;
       };
-      content.innerHTML = `<div class="twrap"><table><thead><tr><th>TASK</th><th>NAME</th><th>OWNER</th><th>STATUS</th><th>PROGRESS</th><th>REMARKS</th>${ENVS.map(e => `<th class="ec">${e}</th>`).join('')}</tr></thead><tbody>
+      content.innerHTML = `<div class="twrap"><table><thead><tr><th>TASK</th><th>NAME</th><th>OWNER</th><th>STATUS</th><th>PROGRESS</th>${ENVS.map(e => `<th class="ec">${e}</th>`).join('')}</tr></thead><tbody>
         ${tasks.map(t => {
           const p = taskProgress(t);
           return `<tr class="trw ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" data-pick="${esc(t.id)}">
@@ -1261,7 +1265,6 @@
             <td>${esc(t.user || '—')}</td>
             <td><button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button></td>
             <td>${barHtml(p.pct, p.total)}</td>
-            <td>${taskRemarksHtml(t)}</td>
             ${ENVS.map(e => envCell(t, e)).join('')}
           </tr>`;
         }).join('')}
@@ -1273,7 +1276,6 @@
             return `<div class="tcard ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" data-pick="${esc(t.id)}">
               <div class="trow"><span class="tid">#${esc(t.id)}</span><button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button></div>
               <div class="tdesc">${esc(t.name || t.desc || '(no name)')}</div>
-              ${taskRemarksHtml(t)}
               ${barHtml(p.pct, p.total)}
             </div>`;
           }).join('')
@@ -1325,6 +1327,7 @@
         return `<div class="comp-row ${c.done ? 'is-ticked' : ''}">
           <input type="checkbox" class="comp-chk" data-comp-chk="${esc(c.id)}" ${c.done ? 'checked' : ''} ${canTick ? '' : `disabled title="${esc(MSG.chkDisabled)}"`}>
           <button type="button" class="comp-name-btn" data-open-comp="${esc(c.id)}">${esc(c.name)}</button>
+          ${c.isNew ? '<span class="tag new-tag">NEW</span>' : ''}
           ${clashIco}
         </div>`;
       };
@@ -1351,7 +1354,7 @@
         }).join('')}</div>
       </div>` : '';
 
-      const otherSecs = ['FILES', 'COMPILE'].map(tp => {
+      const otherSecs = ['TABLE', 'FILES', 'COMPILE'].map(tp => {
         const list = comps.filter(c => c.type === tp).sort((a, b) => natural(a.name, b.name));
         if (!list.length) return '';
         return `<div class="comp-sec">
@@ -1366,7 +1369,7 @@
         </div>
         <div class="comp-counts">${countParts}</div>
         ${sections}${jclHtml}${otherSecs}
-        ${!comps.length ? `<div class="none">No components yet. Click <b>＋ Add changes</b> to paste programs and JCLs under tags.</div>` : ''}
+        ${!comps.length ? `<div class="none">No components yet. Click <b>＋ Add changes</b> to add components under tags.</div>` : ''}
         ${String(t.remarks || '').trim() ? `<div class="comp-sec task-remarks"><div class="comp-sec-head">Remarks</div><div class="task-remarks-body">${esc(t.remarks)}</div></div>` : ''}`;
     } else if (F_taskTab === 'analysis') {
       if (!isOwnerOfTask(t)) {
@@ -1386,14 +1389,14 @@
       if (!withNotes.length) {
         tabBody = `<div class="none">No change notes recorded on any component yet.</div>`;
       } else {
-        const plain = withNotes.map(c => `${c.type}${c.env ? ' – ' + c.env : ''} → ${c.name}\n${c.notes}`).join('\n\n');
+        const plain = withNotes.map(c => `${componentExportTitle(c)} → ${c.name}\n${c.notes}`).join('\n\n');
         tabBody = `
           <div class="dact-top" style="margin-top:0;margin-bottom:10px">
             <button type="button" class="btn ghost sm" data-copy-names="${esc(plain)}">📋 Copy all changes</button>
           </div>
           ${withNotes.map(c => `<div class="allch-item">
             <div class="allch-head">
-              <span>${esc(c.type)}${c.env ? ` – ${esc(c.env)}` : ''} → ${esc(c.name)}</span>
+              <span>${esc(componentExportTitle(c))} → ${esc(c.name)}</span>
               <button type="button" class="comp-note-edit" data-edit-notes-comp="${esc(c.id)}" title="Edit change notes" aria-label="Edit change notes for ${esc(c.name)}">✏️</button>
             </div>
             <div class="allch-body">${renderRichNotesHtml(c.notes)}</div>
@@ -1436,6 +1439,7 @@
       <div class="comp-page-head">
         <input type="checkbox" class="comp-chk" data-comp-chk="${esc(c.id)}" ${c.done ? 'checked' : ''} ${canTick ? '' : `disabled title="${esc(MSG.chkDisabled)}"`}>
         <span class="envtag">${esc(c.type)}${c.env ? ` · ${esc(c.env)}` : ''}</span>
+        ${c.isNew ? '<span class="tag new-tag">NEW</span>' : ''}
         <h3>${esc(c.name)}</h3>
       </div>
       ${clashes.map(h => `<div class="clash-box ${h.isOpen ? 'open' : 'done'}">${esc(clashText(h, c.name))}</div>`).join('')}
@@ -1559,7 +1563,7 @@
     const blk = relBlockedMsg(rel, 'changes');
     if (blk) return alertBox('Cannot add changes', blk);
 
-    const tags = ['#cobol', '#copybook', '#jcl', '#DWLG', '#DDLG', '#DILG', '#PROD', '#files', '#compile'];
+    const tags = ['#cobol', '#copybook', '#jcl', '#DWLG', '#DDLG', '#DILG', '#PROD', '#table', '#files', '#compile', '#new'];
     const ov = modal(`
       <h3>＋ Add changes — Task #${esc(t.id)}</h3>
       <div class="tag-bar">${tags.map(tg => `<button type="button" class="tag-btn" data-ins-tag="${tg}">${tg}</button>`).join('')}</div>
@@ -1567,7 +1571,7 @@
         <div class="ghost-wrap">
           <div class="ghost-box">
             <pre class="ghost-mirror" id="acMirror"></pre>
-            <textarea class="ghost-input" id="acInput" spellcheck="false" placeholder="#cobol&#10;EP0KU990&#10;#jcl&#10;#DWLG&#10;EW0KU990"></textarea>
+            <textarea class="ghost-input" id="acInput" spellcheck="false" placeholder="#cobol&#10;EP0KU990&#10;#jcl&#10;#DWLG&#10;EW0KU990&#10;#table&#10;TABLE01&#10;#new&#10;NEWPROG"></textarea>
           </div>
           <div class="ghost-hint">Press <b>Tab</b> to accept grey suggestion · <b>Esc</b> to dismiss · <b>↑/↓</b> to cycle.</div>
         </div>
@@ -1606,7 +1610,8 @@
         if (s.includes('#prod') || s.includes('#dplg')) { curType = 'JCL'; curEnv = 'PROD'; break; }
         if (s.includes('#cobol')) { curType = 'COBOL'; break; }
         if (s.includes('#copybook')) { curType = 'COPYBOOK'; break; }
-        if (s.includes('#files')) { curType = 'FILES'; break; }
+        if (s.includes('#table')) { curType = 'TABLE'; break; }
+        if (s.includes('#files') || s.includes('#file')) { curType = 'FILES'; break; }
         if (s.includes('#compile')) { curType = 'COMPILE'; break; }
       }
       if (!curType) return [];
@@ -1657,18 +1662,42 @@
       let h = `<h4>Live preview (${toAdd.length} new${skipped.length ? `, ${skipped.length} duplicate skipped` : ''})</h4>`;
       parsed.errors.forEach(e => { h += `<div class="prev-err">✖ ${esc(e)}</div>`; });
       parsed.warnings.forEach(w => { h += `<div class="prev-warn">⚠ ${esc(w)}</div>`; });
+      const renderPreviewItem = it => {
+        const dup = isDup(it);
+        const clashes = dup ? [] : findClashes(it.type, it.env, it.name, t.id);
+        const top = clashes.find(c => c.isOpen) || clashes[0];
+        const clashMsg = clashes.map(x => clashText(x, it.name)).join('\n');
+        return `<div class="prev-item ${dup ? 'prev-skip' : ''}">${esc(it.name)} ${dup ? '<small>(exists)</small>' : top ? `<button type="button" class="clash-ico ${top.isOpen ? 'open' : 'done'}" data-clash-msg="${esc(clashMsg)}" title="${esc(clashText(top, it.name))}" aria-label="View clash warning">${top.isOpen ? '⚠' : 'ℹ'}</button>` : ''}</div>`;
+      };
       COMP_TYPES.forEach(tp => {
-        const list = parsed.items.filter(x => x.type === tp);
-        if (!list.length) return;
-        h += `<div class="prev-grp"><b>${TYPE_LABEL[tp]} (${list.length})</b>`;
-        list.forEach(it => {
-          const dup = isDup(it);
-          const clashes = dup ? [] : findClashes(it.type, it.env, it.name, t.id);
-          const top = clashes.find(c => c.isOpen) || clashes[0];
-          const clashMsg = clashes.map(x => clashText(x, it.name)).join('\n');
-          h += `<div class="prev-item ${dup ? 'prev-skip' : ''}">${esc(it.env ? `${it.env}: ` : '')}${esc(it.name)} ${dup ? '<small>(exists)</small>' : top ? `<button type="button" class="clash-ico ${top.isOpen ? 'open' : 'done'}" data-clash-msg="${esc(clashMsg)}" title="${esc(clashText(top, it.name))}" aria-label="View clash warning">${top.isOpen ? '⚠' : 'ℹ'}</button>` : ''}</div>`;
+        const typeItems = parsed.items.filter(x => x.type === tp);
+        if (!typeItems.length) return;
+        if (tp === 'JCL') {
+          h += `<div class="prev-grp"><b>JCL (${typeItems.length})</b>`;
+          ENVS.forEach(env => {
+            const envItems = typeItems.filter(x => x.env === env);
+            if (!envItems.length) return;
+            h += `<div class="prev-env">${env}</div>`;
+            envItems.filter(x => !x.isNew).forEach(it => { h += renderPreviewItem(it); });
+            const newItems = envItems.filter(x => x.isNew);
+            if (newItems.length) {
+              h += `<div class="prev-new-label">${componentNewLabel('JCL')}</div>`;
+              newItems.forEach(it => { h += renderPreviewItem(it); });
+            }
+          });
+          h += `</div>`;
+          return;
+        }
+        const groups = [
+          { title: TYPE_LABEL[tp], list: typeItems.filter(x => !x.isNew) },
+          { title: componentNewLabel(tp), list: typeItems.filter(x => x.isNew) }
+        ];
+        groups.forEach(group => {
+          if (!group.list.length) return;
+          h += `<div class="prev-grp"><b>${group.title} (${group.list.length})</b>`;
+          group.list.forEach(it => { h += renderPreviewItem(it); });
+          h += `</div>`;
         });
-        h += `</div>`;
       });
       prev.innerHTML = h;
 
@@ -1737,7 +1766,7 @@
             const cur = compsOfTask(t.id);
             parsed.items.forEach(it => {
               if (cur.some(c => c.type === it.type && c.env === it.env && norm(c.name) === norm(it.name))) return;
-              const rec = { id: nextCompId(), taskId: t.id, type: it.type, env: it.env, name: it.name, done: false, notes: '', added: nowStr(), updated: nowStr() };
+              const rec = { id: nextCompId(), taskId: t.id, type: it.type, env: it.env, name: it.name, isNew: Boolean(it.isNew), done: false, notes: '', added: nowStr(), updated: nowStr() };
               state.components.push(rec);
               cur.push(rec);
               added++;
@@ -1770,6 +1799,7 @@
         <div><label for="etStatus">Status</label><select id="etStatus">${TASK_STATUSES.map(s => `<option ${t.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
         <div><label for="etCOBOL">COBOL</label><textarea id="etCOBOL" ${compRO ? 'readonly' : ''}>${esc(namesOf('COBOL'))}</textarea></div>
         <div><label for="etCOPYBOOK">Copybooks</label><textarea id="etCOPYBOOK" ${compRO ? 'readonly' : ''}>${esc(namesOf('COPYBOOK'))}</textarea></div>
+        <div><label for="etTABLE">Tables</label><textarea id="etTABLE" ${compRO ? 'readonly' : ''}>${esc(namesOf('TABLE'))}</textarea></div>
         <div class="full jclgroup">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
             <label style="margin:0">JCL Environments</label>
@@ -1833,6 +1863,7 @@
           const desired = [
             ...parseBox('#etCOBOL').map(n => ({ type: 'COBOL', env: '', name: n })),
             ...parseBox('#etCOPYBOOK').map(n => ({ type: 'COPYBOOK', env: '', name: n })),
+            ...parseBox('#etTABLE').map(n => ({ type: 'TABLE', env: '', name: n })),
             ...ENVS.flatMap(env => parseBox(`#etJCL_${env}`).map(n => ({ type: 'JCL', env, name: n }))),
             ...parseBox('#etFILES', false).map(n => ({ type: 'FILES', env: '', name: n })),
             ...parseBox('#etCOMPILE').map(n => ({ type: 'COMPILE', env: '', name: n }))
@@ -1854,7 +1885,7 @@
               const keep = compsOfTask(t.id);
               desired.forEach(d => {
                 if (!keep.some(c => c.type === d.type && c.env === d.env && norm(c.name) === norm(d.name))) {
-                  state.components.push({ id: nextCompId(), taskId: t.id, type: d.type, env: d.env, name: d.name, done: false, notes: '', added: nowStr(), updated: nowStr() });
+                  state.components.push({ id: nextCompId(), taskId: t.id, type: d.type, env: d.env, name: d.name, isNew: false, done: false, notes: '', added: nowStr(), updated: nowStr() });
                 }
               });
             });
@@ -1960,6 +1991,7 @@
         <label><input type="checkbox" data-co="desc" checked> Description</label>
         <label><input type="checkbox" data-co="COBOL" checked> COBOL</label>
         <label><input type="checkbox" data-co="COPYBOOK" checked> Copybook</label>
+        <label><input type="checkbox" data-co="TABLE" checked> Table</label>
         <label><input type="checkbox" data-co="DWLG" checked> JCL – DWLG</label>
         <label><input type="checkbox" data-co="DDLG" checked> JCL – DDLG</label>
         <label><input type="checkbox" data-co="DILG" checked> JCL – DILG</label>
@@ -2027,6 +2059,7 @@
               if (!inc) return;
               state.components.push({
                 id: nextCompId(), taskId: newId, type: c.type, env: c.env, name: c.name,
+                isNew: Boolean(c.isNew),
                 done: copyTicks ? c.done : false,
                 notes: copyNotes ? rewriteTags(c.notes) : '',
                 added: nowStr(), updated: nowStr()
@@ -2046,6 +2079,25 @@
 
   function taskExportPlainNotes(text) {
     return String(text || '').replace(/\[img:([A-Za-z0-9_-]+)\]/g, '[Screenshot $1]');
+  }
+
+  function taskExportComponentGroups(comps) {
+    const groups = [];
+    const addGroup = (title, items) => { if (items.length) groups.push({ title, items }); };
+    COMP_TYPES.forEach(type => {
+      if (type === 'JCL') {
+        ENVS.forEach(env => {
+          const envItems = comps.filter(c => c.type === type && c.env === env);
+          addGroup(`JCL – ${env}`, envItems.filter(c => !c.isNew));
+          addGroup(`${componentNewLabel(type)} – ${env}`, envItems.filter(c => c.isNew));
+        });
+        return;
+      }
+      const items = comps.filter(c => c.type === type);
+      addGroup(TYPE_LABEL[type], items.filter(c => !c.isNew));
+      addGroup(componentNewLabel(type), items.filter(c => c.isNew));
+    });
+    return groups;
   }
 
   function buildTaskExport(t, selected) {
@@ -2076,23 +2128,24 @@
     }
 
     if (selected.components) {
-      const componentLines = comps.map(c => `${c.done ? '☑' : '☐'} ${c.type}${c.env ? ` – ${c.env}` : ''} → ${c.name}`);
+      const componentGroups = taskExportComponentGroups(comps);
+      const componentLines = componentGroups.flatMap(group => [group.title, ...group.items.map(c => `${c.done ? '☑' : '☐'} ${c.name}`)]);
       sections.push({
         html: `<section class="task-export-section">
           <h2>Components</h2>
-          ${comps.length
-            ? `<ul class="task-export-components">${comps.map(c => `<li><span class="task-export-check">${c.done ? '☑' : '☐'}</span><b>${esc(c.type)}${c.env ? ` – ${esc(c.env)}` : ''}</b><span>→ ${esc(c.name)}</span></li>`).join('')}</ul>`
+          ${componentGroups.length
+            ? componentGroups.map(group => `<div class="task-export-component-group"><h3>${esc(group.title)}</h3><ul class="task-export-components">${group.items.map(c => `<li><span class="task-export-check">${c.done ? '☑' : '☐'}</span><span>${esc(c.name)}</span></li>`).join('')}</ul></div>`).join('')
             : '<p class="none">No components.</p>'}
         </section>`,
         text: ['Components', ...(componentLines.length ? componentLines : ['No components.'])].join('\n')
       });
     }
 
-    if (selected.analysis) {
-      const analysis = isOwnerOfTask(t) && String(t.analysis || '').trim();
+    if (selected.analysis && isOwnerOfTask(t)) {
+      const analysis = String(t.analysis || '').trim();
       sections.push({
-        html: `<section class="task-export-section"><h2>Analysis</h2>${analysis ? `<div class="task-export-rich">${renderRichNotesHtml(t.analysis)}</div>` : `<p class="none">${isOwnerOfTask(t) ? 'No analysis notes.' : 'Analysis is visible to the task owner only.'}</p>`}</section>`,
-        text: `Analysis\n${analysis ? taskExportPlainNotes(t.analysis) : (isOwnerOfTask(t) ? 'No analysis notes.' : 'Analysis is visible to the task owner only.')}`
+        html: `<section class="task-export-section"><h2>Analysis</h2>${analysis ? `<div class="task-export-rich">${renderRichNotesHtml(t.analysis)}</div>` : '<p class="none">No analysis notes.</p>'}</section>`,
+        text: `Analysis\n${analysis ? taskExportPlainNotes(t.analysis) : 'No analysis notes.'}`
       });
     }
 
@@ -2102,11 +2155,11 @@
         html: `<section class="task-export-section">
           <h2>All changes</h2>
           ${changed.length
-            ? changed.map(c => `<div class="task-export-change"><h3>${esc(c.type)}${c.env ? ` – ${esc(c.env)}` : ''} → ${esc(c.name)}</h3><div class="task-export-rich">${renderRichNotesHtml(c.notes)}</div></div>`).join('')
+            ? changed.map(c => `<div class="task-export-change"><h3>${esc(componentExportTitle(c))} → ${esc(c.name)}</h3><div class="task-export-rich">${renderRichNotesHtml(c.notes)}</div></div>`).join('')
             : '<p class="none">No change notes recorded.</p>'}
         </section>`,
         text: `All changes\n${changed.length
-          ? changed.map(c => `${c.type}${c.env ? ` – ${c.env}` : ''} → ${c.name}\n${taskExportPlainNotes(c.notes)}`).join('\n\n')
+          ? changed.map(c => `${componentExportTitle(c)} → ${c.name}\n${taskExportPlainNotes(c.notes)}`).join('\n\n')
           : 'No change notes recorded.'}`
       });
     }
@@ -2216,7 +2269,7 @@
           <h3>Include in export</h3>
           <label><input type="checkbox" data-export-section="details" checked><span>Task details &amp; name</span></label>
           <label><input type="checkbox" data-export-section="components" checked><span>Components</span></label>
-          <label class="${analysisAllowed ? '' : 'disabled'}"><input type="checkbox" data-export-section="analysis" checked ${analysisAllowed ? '' : 'disabled'}><span>Analysis${analysisAllowed ? '' : ' (task owner only)'}</span></label>
+          <label class="${analysisAllowed ? '' : 'disabled'}"><input type="checkbox" data-export-section="analysis" ${analysisAllowed ? 'checked' : 'disabled'}><span>Analysis${analysisAllowed ? '' : ' (task owner only)'}</span></label>
           <label><input type="checkbox" data-export-section="changes" checked><span>All changes</span></label>
         </aside>
         <article class="task-export-content" aria-live="polite"></article>
@@ -2400,12 +2453,20 @@
     const targetIds = new Set(scopedTasks.map(t => norm(t.id)));
     const targetComps = state.components.filter(c => targetIds.has(norm(c.taskId)));
 
+    const typeGroups = (key, title, type) => [
+      { key, title, list: targetComps.filter(c => c.type === type && !c.isNew) },
+      { key: `${key}_NEW`, title: componentNewLabel(type), list: targetComps.filter(c => c.type === type && c.isNew) }
+    ];
     const groups = [
-      { key: 'COBOL', title: 'COBOL', list: targetComps.filter(c => c.type === 'COBOL') },
-      { key: 'COPYBOOK', title: 'COPYBOOK', list: targetComps.filter(c => c.type === 'COPYBOOK') },
-      ...ENVS.map(env => ({ key: `JCL_${env}`, title: `JCL – ${env}`, list: targetComps.filter(c => c.type === 'JCL' && c.env === env) })),
-      { key: 'FILES', title: 'FILES', list: targetComps.filter(c => c.type === 'FILES') },
-      { key: 'COMPILE', title: 'COMPILE', list: targetComps.filter(c => c.type === 'COMPILE') }
+      ...typeGroups('COBOL', 'COBOL', 'COBOL'),
+      ...typeGroups('COPYBOOK', 'COPYBOOK', 'COPYBOOK'),
+      ...ENVS.flatMap(env => [
+        { key: `JCL_${env}`, title: `JCL – ${env}`, list: targetComps.filter(c => c.type === 'JCL' && c.env === env && !c.isNew) },
+        { key: `JCL_NEW_${env}`, title: `${componentNewLabel('JCL')} – ${env}`, list: targetComps.filter(c => c.type === 'JCL' && c.env === env && c.isNew) }
+      ]),
+      ...typeGroups('TABLE', 'TABLE', 'TABLE'),
+      ...typeGroups('FILES', 'FILES', 'FILES'),
+      ...typeGroups('COMPILE', 'COMPILE', 'COMPILE')
     ].map(g => ({ ...g, names: [...new Set(g.list.map(c => c.name))].sort(natural) })).filter(g => g.names.length);
 
     if (!groups.length) { out.innerHTML = `<div class="none">No components for this selection.</div>`; out.dataset.copyAll = ''; return; }
