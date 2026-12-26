@@ -38,9 +38,9 @@
     </div>
     <button id="btnTheme" class="iconbtn" type="button" title="Toggle light/dark theme" aria-label="Toggle theme">🌙</button>
     <button id="btnSettings" class="iconbtn hidden" type="button" title="Settings" aria-label="Settings">⚙</button>
-    <div id="userChip" class="userchip hidden" title="Active person">
+    <div id="userChip" class="userchip hidden" title="Commenting as">
       <span aria-hidden="true">👤</span>
-      <select id="userSelect" aria-label="Choose active person"></select>
+      <select id="userSelect" aria-label="Choose commenter"></select>
     </div>
   </div>
 </header>
@@ -96,6 +96,12 @@
               <option value="In Progress">In Progress</option>
               <option value="Completed">Completed</option>
               <option value="On Hold">On Hold</option>
+            </select>
+          </div>
+          <div class="fctl">
+            <label for="fAssignedSel" class="flbl">Assigned to</label>
+            <select id="fAssignedSel" aria-label="Filter by assigned user">
+              <option value="">All assignees</option>
             </select>
           </div>
           <div class="fctl fctl-actions">

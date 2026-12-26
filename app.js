@@ -82,6 +82,7 @@
   let curUser = '*';
   let F_rel = null;            // '__all' | release name
   let F_status = '';
+  let F_assignee = '';
   let F_sel = null;            // selected task ID
   let F_compId = null;         // open component ID (if on component page)
   let F_editCompNotes = false;
@@ -117,7 +118,7 @@
   const findTask = id => state.tasks.find(t => norm(t.id) === norm(id));
   const findComp = cid => state.components.find(c => norm(c.id) === norm(cid));
   const compsOfTask = tid => state.components.filter(c => norm(c.taskId) === norm(tid));
-  const ownerMatch = t => isEveryone() || norm(t.user) === norm(curUser);
+  const assigneeMatch = t => !F_assignee || norm(t.user) === norm(F_assignee);
   const isOwnerOfTask = t => !isEveryone() && norm(t.user) === norm(curUser);
   const safeTaskStatus = s => TASK_STATUS_SET.has(String(s || '').trim()) ? String(s).trim() : 'Not Started';
   const safeRelStatus = s => REL_STATUS_SET.has(String(s || '').trim()) ? String(s).trim() : 'Upcoming';
@@ -993,12 +994,11 @@
   /* ================= USERS ================= */
   async function ensureUser() {
     const saved = lsGet(LS_USER);
-    if (saved === '*' || (saved && findUser(saved))) {
-      curUser = saved === '*' ? '*' : findUser(saved).name;
+    if (saved && findUser(saved)) {
+      curUser = findUser(saved).name;
       fillUserSelect();
       return;
     }
-    if (!state.users.length) { curUser = '*'; fillUserSelect(); return; }
     await askWho();
   }
 
@@ -1006,12 +1006,11 @@
     return new Promise(res => {
       const ov = modal(`
         <h3>Who is using this?</h3>
-        <p>Select your name to filter your releases and Analysis tab.</p>
+        <p>Select the person using this site. Their name will be shown on comments.</p>
         <div class="dlg-row">${state.users.map(u => `<button type="button" class="btn ghost sm" data-pick-u="${esc(u.name)}">👤 ${esc(u.name)}</button>`).join('')}</div>
         <label for="whoNew">Or enter a new name</label>
         <input id="whoNew" type="text" placeholder="e.g. Asha">
         <div class="dact">
-          <button type="button" class="btn ghost" data-a="all">Show everyone</button>
           <button type="button" class="btn" data-a="add">Continue</button>
         </div>
       `);
@@ -1025,10 +1024,9 @@
       ov.addEventListener('click', async e => {
         const pu = e.target.closest('[data-pick-u]');
         if (pu) { done(pu.dataset.pickU); return; }
-        if (e.target.dataset.a === 'all') { done('*'); return; }
         if (e.target.dataset.a === 'add') {
           const nm = ov.querySelector('#whoNew').value.trim();
-          if (!nm) return toast('Enter a name or click Show everyone.', 'err');
+          if (!nm) return toast('Enter your name or choose an existing user.', 'err');
           await commit(() => { if (!findUser(nm)) state.users.push({ name: nm, created: nowStr() }); });
           done(nm);
         }
@@ -1040,8 +1038,7 @@
     const sel = $('#userSelect');
     if (!sel) return;
     sel.innerHTML = [
-      `<option value="*">👥 Everyone</option>`,
-      ...state.users.map(u => `<option value="${esc(u.name)}">👤 ${esc(u.name)}</option>`),
+      ...state.users.map(u => `<option value="${esc(u.name)}">${esc(u.name)}</option>`),
       `<option value="__add">➕ Add new person…</option>`
     ].join('');
     sel.value = curUser;
@@ -1176,9 +1173,9 @@
   /* ================= RELEASE PICKER & RENDER ================= */
   function visibleReleases() {
     return state.releases.filter(r => {
-      if (isEveryone()) return true;
+      if (!F_assignee) return true;
       const ts = state.tasks.filter(t => norm(t.release) === norm(r.name));
-      return ts.length === 0 || ts.some(ownerMatch);
+      return ts.length === 0 || ts.some(assigneeMatch);
     });
   }
 
@@ -1201,6 +1198,7 @@
 
   function renderAll() {
     fillUserSelect();
+    fillAssigneeSelect();
     renderSidebar();
     renderReleaseDropdown();
     renderMain();
@@ -1213,7 +1211,7 @@
     const open = vis.filter(r => r.status !== 'Completed').reverse(); // newest first
     const comp = vis.filter(r => r.status === 'Completed').reverse();
     const renderItem = r => {
-      const cnt = state.tasks.filter(t => norm(t.release) === norm(r.name) && ownerMatch(t)).length;
+      const cnt = state.tasks.filter(t => norm(t.release) === norm(r.name) && assigneeMatch(t)).length;
       const p = releaseProgress(r.name);
       return `<button type="button" class="ritem ${norm(F_rel) === norm(r.name) ? 'on' : ''}" data-rel="${esc(r.name)}">
         <div class="rt"><b>${esc(r.name)}</b><span class="rel-badge ${REL_BADGE.get(r.status) || 'rb-up'}">${esc(r.status)}</span></div>
@@ -1222,7 +1220,7 @@
       </button>`;
     };
 
-    const allCnt = state.tasks.filter(ownerMatch).length;
+    const allCnt = state.tasks.filter(assigneeMatch).length;
     let h = `<button type="button" class="ritem ${F_rel === '__all' ? 'on' : ''}" data-rel="__all">
       <div class="rt"><b>All releases : </b><span > ${allCnt} </span></div>
     </button>`;
@@ -1248,9 +1246,23 @@
     sel.value = F_rel || '__all';
   }
 
+  function fillAssigneeSelect() {
+    const sel = $('#fAssignedSel');
+    if (!sel) return;
+    const names = [...new Set([
+      ...state.users.map(u => u.name),
+      ...state.tasks.map(t => String(t.user || '').trim()).filter(Boolean)
+    ])].sort(natural);
+    sel.innerHTML = [
+      '<option value="">All assignees</option>',
+      ...names.map(name => `<option value="${esc(name)}">${esc(name)}</option>`)
+    ].join('');
+    sel.value = F_assignee;
+  }
+
   function getFilteredTasks() {
     return state.tasks
-      .filter(ownerMatch)
+      .filter(assigneeMatch)
       .filter(t => F_rel === '__all' || !F_rel || norm(t.release) === norm(F_rel))
       .filter(t => !F_status || t.status === F_status)
       .sort((a, b) => natural(a.id, b.id));
@@ -1263,7 +1275,7 @@
     // Release Header
     if (relObj) {
       const rp = releaseProgress(relObj.name);
-      const rTasks = state.tasks.filter(t => norm(t.release) === norm(relObj.name));
+      const rTasks = state.tasks.filter(t => norm(t.release) === norm(relObj.name) && assigneeMatch(t));
       const ip = rTasks.filter(t => t.status === 'In Progress').length;
       const cm = rTasks.filter(t => t.status === 'Completed').length;
       const showReopen = relObj.status === 'Completed';
@@ -2519,7 +2531,7 @@
     tSel.innerHTML = [`<option value="__all">All tasks</option>`, ...relTasks.map(t => `<option value="${esc(t.id)}">#${esc(t.id)} – ${esc(t.name)}</option>`)].join('');
     tSel.value = [...tSel.options].some(o => o.value === prevT) ? prevT : '__all';
 
-    const scopedTasks = (tSel.value === '__all' ? relTasks : relTasks.filter(t => norm(t.id) === norm(tSel.value))).filter(ownerMatch);
+    const scopedTasks = (tSel.value === '__all' ? relTasks : relTasks.filter(t => norm(t.id) === norm(tSel.value))).filter(assigneeMatch);
     const out = $('#reportOutput');
 
     if (view === 'board' && FEATURES.boardView) {
@@ -2738,6 +2750,12 @@
     });
     $('#search').addEventListener('input', renderSidebar);
     $('#fStatusSel').addEventListener('change', e => { F_status = e.target.value; renderMain(); });
+    $('#fAssignedSel').addEventListener('change', e => {
+      F_assignee = e.target.value;
+      if (F_rel && F_rel !== '__all' && !visibleReleases().some(r => norm(r.name) === norm(F_rel))) F_rel = '__all';
+      F_sel = null; F_compId = null; drawerOpen = false;
+      renderAll();
+    });
     $('#btnRefresh').addEventListener('click', async () => {
       try { await loadFromDisk(); renderAll(); toast('Reloaded from Excel.', 'ok'); }
       catch (err) { toast(err.message, 'err'); }
