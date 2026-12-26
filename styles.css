@@ -519,6 +519,25 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
   display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;
   font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);
 }
+.task-comments{
+  background:var(--surface-2);border:1px solid var(--line);border-radius:10px;
+  padding:10px 12px;margin:12px 0 4px;
+}
+.task-comments-heading{display:flex;align-items:center;gap:7px;margin-bottom:8px}
+.task-comments-heading h4{margin:0;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;color:var(--muted)}
+.task-comments-heading>span{font-size:10px;color:var(--muted)}
+.task-comments-list{display:flex;flex-direction:column;gap:8px}
+.task-comments-empty{font-size:12px;color:var(--muted);padding:2px 0 6px}
+.task-comment-group{border-bottom:1px solid var(--line);padding:0 0 7px}
+.task-comment-group:last-child{border-bottom:0;padding-bottom:2px}
+.task-comment-author{font-size:12px;font-weight:700;color:var(--ink);margin-bottom:2px}
+.task-comment-entry{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-top:4px;padding:3px 7px;background:var(--card);border:1px solid var(--line);border-radius:6px}
+.task-comment-text{font-size:12.5px;line-height:1.4;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+.task-comment-entry time{font-size:10px;color:var(--muted);white-space:nowrap;flex:none}
+.task-comment-compose{border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
+.task-comment-compose textarea{display:block;width:100%;min-height:48px;height:auto;padding:7px 9px;resize:vertical;font:inherit;font-size:12.5px}
+.task-comment-compose-footer{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px}
+.task-comment-compose-footer>span{font-size:10.5px;color:var(--muted)}
 .comp-list{display:flex;flex-direction:column;gap:4px}
 .comp-row{
   display:flex;align-items:center;gap:8px;padding:4px 6px;border-radius:7px;

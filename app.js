@@ -19,6 +19,7 @@
   const TASK_HEAD = ['Release No', 'Task ID', 'User', 'Task Name', 'Description', 'Analysis', 'Remarks', 'Status', 'Last Updated'];
   const COMP_HEAD = ['Comp ID', 'Task ID', 'Type', 'Env', 'Name', 'New', 'Done', 'Change Notes', 'Added', 'Updated'];
   const IMG_HEAD  = ['Image ID', 'Task ID', 'Where', 'File Name', 'Added By', 'Added On', 'Deleted'];
+  const COMMENT_HEAD = ['Comment ID', 'Task ID', 'User', 'Comment', 'Created At'];
 
   const ENVS = ['DWLG', 'DDLG', 'DILG', 'PROD'];
   const ENV_LETTER = { DWLG: 'W', DDLG: 'D', DILG: 'I', PROD: 'P' };
@@ -39,7 +40,7 @@
   const REL_BADGE = new Map([
     ['Upcoming', 'rb-up'], ['In Progress', 'rb-ip'], ['On Hold', 'rb-oh'], ['Completed', 'rb-cp']
   ]);
-  const KNOWN_SHEETS = new Set(['meta', 'releases', 'users', 'tasks', 'components', 'images']);
+  const KNOWN_SHEETS = new Set(['meta', 'releases', 'users', 'tasks', 'components', 'images', 'comments']);
   const MAX_FILE_BYTES = 15 * 1024 * 1024;
   const MAX_NOTE_WARN = 30000;
   const NAME_RE = /^[A-Z0-9@#$]{1,8}$/;
@@ -95,7 +96,7 @@
   let activeEditorSaveFn = null;
 
   function emptyState() {
-    return { meta: { schema: SCHEMA_VERSION }, releases: [], users: [], tasks: [], components: [], images: [] };
+    return { meta: { schema: SCHEMA_VERSION }, releases: [], users: [], tasks: [], components: [], images: [], comments: [] };
   }
 
   /* ================= HELPERS ================= */
@@ -144,6 +145,23 @@
       if (m) max = Math.max(max, Number(m[1]));
     });
     return 'C' + String(max + 1).padStart(4, '0');
+  }
+
+  function nextCommentId() {
+    let max = 0;
+    (state.comments || []).forEach(c => {
+      const m = /^CM(\d+)$/i.exec(String(c.id || '').trim());
+      if (m) max = Math.max(max, Number(m[1]));
+    });
+    return `CM${String(max + 1).padStart(6, '0')}`;
+  }
+
+  function formatCommentTime(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value || '');
+    return date.toLocaleString('en-IN', {
+      day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
+    });
   }
 
   function nextImageNumForTask(taskId) {
@@ -294,6 +312,14 @@
     } catch { return undefined; }
   }
 
+  async function persistFileHandle(h) {
+    await kvSet('handle', h);
+    const saved = await kvGet('handle');
+    if (!saved || typeof h.isSameEntry !== 'function' || !(await h.isSameEntry(saved))) {
+      throw new Error('Could not remember the selected workbook in this browser. Check browser storage permissions and try again.');
+    }
+  }
+
   /* ================= DIALOGS ================= */
   function modal(html, wide = false) {
     const ov = document.createElement('div');
@@ -441,6 +467,18 @@
         });
       });
     }
+    if (wb.Sheets['Comments']) {
+      XLSX.utils.sheet_to_json(wb.Sheets['Comments'], { defval: '', raw: false }).forEach(r => {
+        const id = String(r['Comment ID'] ?? '').trim();
+        const taskId = String(r['Task ID'] ?? '').trim();
+        const user = String(r['User'] ?? '').trim();
+        const text = String(r['Comment'] ?? '').trim();
+        if (!id || !text || !out.tasks.some(t => norm(t.id) === norm(taskId)) ||
+            !out.users.some(u => norm(u.name) === norm(user)) ||
+            out.comments.some(c => norm(c.id) === norm(id))) return;
+        out.comments.push({ id, taskId, user, text, createdAt: String(r['Created At'] ?? '') });
+      });
+    }
     return out;
   }
 
@@ -460,6 +498,7 @@
     addSheet('Tasks', TASK_HEAD, state.tasks.map(t => [t.release, t.id, t.user, t.name, t.desc, t.analysis, t.remarks, t.status, t.updated]), [16, 10, 16, 28, 36, 36, 30, 14, 22]);
     addSheet('Components', COMP_HEAD, state.components.map(c => [c.id, c.taskId, c.type, c.env, c.name, c.isNew ? 'TRUE' : 'FALSE', c.done ? 'TRUE' : 'FALSE', c.notes, c.added, c.updated]), [10, 10, 12, 8, 28, 8, 8, 46, 22, 22]);
     addSheet('Images', IMG_HEAD, state.images.map(i => [i.id, i.taskId, i.where, i.fileName, i.addedBy, i.addedOn, i.deleted ? 'TRUE' : 'FALSE']), [16, 10, 22, 20, 16, 22, 9]);
+    addSheet('Comments', COMMENT_HEAD, (state.comments || []).map(c => [c.id, c.taskId, c.user, c.text, c.createdAt]), [16, 12, 20, 60, 26]);
 
     // Preserve unknown user sheets (except old read-only release tabs we rewrite below)
     const releaseSheetNames = new Set(state.releases.map(r => r.name.toLowerCase()));
@@ -536,8 +575,10 @@
     }
     if (storageMode === 'idb') {
       const saved = await kvGet('workbookState');
-      if (saved && saved.meta && saved.meta.schema === SCHEMA_VERSION) state = saved;
-      else state = emptyState();
+      if (saved && saved.meta && saved.meta.schema === SCHEMA_VERSION) {
+        state = saved;
+        state.comments ||= [];
+      } else state = emptyState();
     }
   }
 
@@ -808,15 +849,29 @@
       btnRec.classList.toggle('hidden', !serverInfo.exists);
       btnRec.textContent = `▶ Continue with ${serverInfo.fileName}`;
     } else if (storageMode === 'fs') {
+      $('#gateBadge').textContent = 'Excel File Access · Schema 2';
       const h = await kvGet('handle');
       btnRec.classList.toggle('hidden', !h);
+      $('#gateTitle').textContent = h ? 'Workbook remembered' : 'Choose an Excel workbook';
+      $('#gateText').textContent = h
+        ? `Your selected workbook, ${h.name}, is remembered. Continue with it to restore access, or open another workbook to change it.`
+        : 'Open an existing workbook to save changes directly to that file, or create a new workbook and choose where to save it.';
       if (h) btnRec.textContent = `▶ Continue with ${h.name}`;
+      const card = $('#gateModeCard');
+      card.classList.remove('hidden');
+      card.textContent = serverInfo
+        ? 'Changes are saved to the Excel file you choose. The local server remains available for screenshot storage.'
+        : 'Changes are saved to the Excel file you choose. Screenshot storage requires the optional local Node server.';
     } else {
       btnRec.classList.add('hidden');
       $('#gateBadge').textContent = 'Browser Mode (Export .xlsx)';
+      $('#gateTitle').textContent = 'Choose an Excel workbook';
+      $('#gateText').textContent = 'Open an existing workbook or create a new one. Changes are kept in this browser; use Export .xlsx to save them as a workbook.';
       const card = $('#gateModeCard');
       card.classList.remove('hidden');
-      card.textContent = 'For automatic single-file saving and screenshots in Safari/Chrome/Edge, run `node server.js` in the project folder.';
+      card.textContent = serverInfo
+        ? 'This browser cannot save directly to a chosen file. Use Export .xlsx to download your changes; the local server remains available for screenshot storage.'
+        : 'This browser cannot save directly to a chosen file. Use Export .xlsx to download your changes. Screenshot storage requires the optional local Node server.';
     }
   }
 
@@ -842,6 +897,20 @@
 
   async function createNewExcel() {
     try {
+      if (hasFS) {
+        const h = await window.showSaveFilePicker({
+          suggestedName: 'Release_Tracker.xlsx',
+          types: [{ description: 'Excel', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }]
+        });
+        await persistFileHandle(h);
+        storageMode = 'fs';
+        handle = h;
+        state = emptyState();
+        extraSheets = new Map();
+        await saveToDisk();
+        await enterApp(h.name);
+        return;
+      }
       if (storageMode === 'server') {
         if (serverInfo.exists) {
           const ok = await confirmBox('Replace existing workbook?', `${serverInfo.fileName} already exists. Creating a new Schema 2 workbook will overwrite it.`, 'Only continue if you want to start fresh.', 'Create new', 'Cancel', true);
@@ -852,19 +921,6 @@
         await saveToDisk();
         serverInfo.exists = true;
         await enterApp(serverInfo.fileName);
-        return;
-      }
-      if (storageMode === 'fs') {
-        const h = await window.showSaveFilePicker({
-          suggestedName: 'Release_Tracker.xlsx',
-          types: [{ description: 'Excel', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }]
-        });
-        handle = h;
-        await kvSet('handle', h);
-        state = emptyState();
-        extraSheets = new Map();
-        await saveToDisk();
-        await enterApp(h.name);
         return;
       }
       state = emptyState();
@@ -878,29 +934,33 @@
 
   async function openExistingExcel() {
     try {
-      if (storageMode === 'server') {
+      if (hasFS) {
+        const [h] = await window.showOpenFilePicker({
+          types: [{ description: 'Excel', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }]
+        });
+        const previous = {
+          storageMode, handle, state, fileLastModified, currentFileName
+        };
+        storageMode = 'fs';
+        handle = h;
         try {
           await loadFromDisk();
-          await enterApp(serverInfo.fileName);
+          await persistFileHandle(h);
+          await enterApp(h.name);
         } catch (err) {
+          storageMode = previous.storageMode;
+          handle = previous.handle;
+          state = previous.state;
+          fileLastModified = previous.fileLastModified;
+          currentFileName = previous.currentFileName;
           if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
           else toast(err.message, 'err');
         }
         return;
       }
-      if (storageMode === 'fs') {
-        const [h] = await window.showOpenFilePicker({
-          types: [{ description: 'Excel', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }]
-        });
-        handle = h;
-        await kvSet('handle', h);
-        try {
-          await loadFromDisk();
-          await enterApp(h.name);
-        } catch (err) {
-          if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
-          else toast(err.message, 'err');
-        }
+      if (storageMode === 'server') {
+        await loadFromDisk();
+        await enterApp(serverInfo.fileName);
         return;
       }
       $('#fileFallback').click();
@@ -1303,6 +1363,80 @@
   }
 
   /* ================= TASK PAGE ================= */
+  function renderTaskCommentsHtml(taskId) {
+    const comments = (state.comments || [])
+      .filter(c => norm(c.taskId) === norm(taskId))
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+    const groups = [];
+    comments.forEach(comment => {
+      const last = groups[groups.length - 1];
+      if (last && norm(last.user) === norm(comment.user)) last.items.push(comment);
+      else groups.push({ user: comment.user, items: [comment] });
+    });
+    const commentGroups = groups.length
+      ? groups.map(group => `<div class="task-comment-group">
+          <div class="task-comment-author">${esc(group.user)}</div>
+          ${group.items.map(comment => `<div class="task-comment-entry">
+            <div class="task-comment-text">${esc(comment.text)}</div>
+            <time datetime="${esc(comment.createdAt)}">${esc(formatCommentTime(comment.createdAt))}</time>
+          </div>`).join('')}
+        </div>`).join('')
+      : '<div class="task-comments-empty">No comments yet.</div>';
+    return `<section class="task-comments" aria-label="Task comments">
+      <div class="task-comments-heading"><h4>Comments</h4><span>${comments.length}</span></div>
+      <div class="task-comments-list">${commentGroups}</div>
+      <div class="task-comment-compose">
+        <textarea id="taskCommentInput" rows="2" maxlength="2000" placeholder="Add a comment…" aria-label="Add a comment"></textarea>
+        <div class="task-comment-compose-footer">
+          <span>${isEveryone() ? 'Choose a user above to comment.' : `Commenting as ${esc(curUser)}`}</span>
+          <button type="button" class="btn sm" data-add-comment="${esc(taskId)}">Comment</button>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  async function addTaskComment(taskId, button) {
+    if (isEveryone()) {
+      alertBox('Choose a user', 'Select your name from the user list before adding a comment.');
+      return;
+    }
+    const user = findUser(curUser);
+    if (!user) {
+      alertBox('Choose a user', 'Select a valid user before adding a comment.');
+      return;
+    }
+    const input = $('#taskCommentInput');
+    const text = input ? input.value.trim() : '';
+    if (!text) {
+      toast('Write a comment first.', 'err');
+      input?.focus();
+      return;
+    }
+    if (!findTask(taskId)) {
+      alertBox('Comment failed', 'This task no longer exists.');
+      return;
+    }
+
+    button.disabled = true;
+    try {
+      await commit(() => {
+        state.comments ||= [];
+        state.comments.push({
+          id: nextCommentId(),
+          taskId,
+          user: user.name,
+          text,
+          createdAt: new Date().toISOString()
+        });
+      });
+      renderMain();
+      toast('Comment added.', 'ok');
+    } catch (err) {
+      alertBox('Comment failed', err.message);
+      button.disabled = false;
+    }
+  }
+
   function renderTaskPageHtml(t) {
     const p = taskProgress(t);
     const rel = relOfTask(t);
@@ -1370,7 +1504,8 @@
         <div class="comp-counts">${countParts}</div>
         ${sections}${jclHtml}${otherSecs}
         ${!comps.length ? `<div class="none">No components yet. Click <b>＋ Add changes</b> to add components under tags.</div>` : ''}
-        ${String(t.remarks || '').trim() ? `<div class="comp-sec task-remarks"><div class="comp-sec-head">Remarks</div><div class="task-remarks-body">${esc(t.remarks)}</div></div>` : ''}`;
+        ${String(t.remarks || '').trim() ? `<div class="comp-sec task-remarks"><div class="comp-sec-head">Remarks</div><div class="task-remarks-body">${esc(t.remarks)}</div></div>` : ''}
+        ${renderTaskCommentsHtml(t.id)}`;
     } else if (F_taskTab === 'analysis') {
       if (!isOwnerOfTask(t)) {
         tabBody = `<div class="notes-view none">Analysis is visible to the task owner.</div>`;
@@ -2679,6 +2814,8 @@
 
       const acBtn = e.target.closest('[data-add-changes]');
       if (acBtn) { openAddChangesDialog(acBtn.dataset.addChanges); return; }
+      const addCommentBtn = e.target.closest('[data-add-comment]');
+      if (addCommentBtn) { await addTaskComment(addCommentBtn.dataset.addComment, addCommentBtn); return; }
       const etBtn = e.target.closest('[data-edit-task]');
       if (etBtn) { openEditTaskDialog(etBtn.dataset.editTask); return; }
       const cpTaskBtn = e.target.closest('[data-copy-task]');
@@ -2888,6 +3025,25 @@
 
     bindEvents();
     serverInfo = await probeLocalServer();
+    const savedHandle = hasFS ? await kvGet('handle') : null;
+    if (savedHandle) {
+      storageMode = 'fs';
+      handle = savedHandle;
+      try {
+        if ((await savedHandle.queryPermission({ mode: 'read' })) === 'granted') {
+          await loadFromDisk();
+          await enterApp(savedHandle.name);
+          return;
+        }
+      } catch (err) {
+        await showGate();
+        if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
+        else toast(err.message, 'err');
+        return;
+      }
+      await showGate();
+      return;
+    }
     if (serverInfo) {
       storageMode = 'server';
       currentFileName = serverInfo.fileName;
@@ -2908,18 +3064,6 @@
     }
     if (hasFS) {
       storageMode = 'fs';
-      const h = await kvGet('handle');
-      if (h) {
-        try {
-          if ((await h.queryPermission({ mode: 'readwrite' })) === 'granted') {
-            handle = h; await loadFromDisk(); await enterApp(h.name); return;
-          }
-        } catch (err) {
-          await showGate();
-          if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
-          return;
-        }
-      }
       await showGate();
       return;
     }
