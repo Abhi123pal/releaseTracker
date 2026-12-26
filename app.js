@@ -1,0 +1,2558 @@
+(() => {
+  'use strict';
+
+  /* ================= FEATURE FLAGS ================= */
+  const FEATURES = {
+    oneNoteExport: true,    // FEATURE: oneNoteExport – also needs the Settings switch
+    globalFind:    true,    // FEATURE: globalFind
+    copyTask:      true,    // FEATURE: copyTask
+    releaseTabs:   true,    // FEATURE: releaseTabs – read-only tab per release in the Excel file
+    boardView:     true,    // FEATURE: boardView
+    tableView:     true     // FEATURE: tableView
+  };
+
+  /* ================= CONSTANTS & CONFIG ================= */
+  const SCHEMA_VERSION = '2';
+  const META_HEAD = ['Key', 'Value'];
+  const REL_HEAD  = ['Release No', 'Status', 'Notes', 'Created', 'Completed On'];
+  const USER_HEAD = ['User', 'Added'];
+  const TASK_HEAD = ['Release No', 'Task ID', 'User', 'Task Name', 'Description', 'Analysis', 'Remarks', 'Status', 'Last Updated'];
+  const COMP_HEAD = ['Comp ID', 'Task ID', 'Type', 'Env', 'Name', 'Done', 'Change Notes', 'Added', 'Updated'];
+  const IMG_HEAD  = ['Image ID', 'Task ID', 'Where', 'File Name', 'Added By', 'Added On', 'Deleted'];
+
+  const ENVS = ['DWLG', 'DDLG', 'DILG', 'PROD'];
+  const ENV_LETTER = { DWLG: 'W', DDLG: 'D', DILG: 'I', PROD: 'P' };
+  const COMP_TYPES = ['COBOL', 'COPYBOOK', 'JCL', 'FILES', 'COMPILE'];
+  const CLASH_TYPES = new Set(['COBOL', 'COPYBOOK', 'JCL', 'FILES']);
+  const TYPE_LABEL = {
+    COBOL: 'COBOL', COPYBOOK: 'Copybook', JCL: 'JCL', FILES: 'Files', COMPILE: 'Compile'
+  };
+  const REL_STATUSES = ['Upcoming', 'In Progress', 'On Hold', 'Completed'];
+  const TASK_STATUSES = ['Not Started', 'In Progress', 'Completed', 'On Hold'];
+  const TASK_STATUS_SET = new Set(TASK_STATUSES);
+  const REL_STATUS_SET = new Set(REL_STATUSES);
+  const STATUS_BADGE = new Map([
+    ['Not Started', 'b-ns'], ['In Progress', 'b-ip'], ['Completed', 'b-c'], ['On Hold', 'b-h']
+  ]);
+  const REL_BADGE = new Map([
+    ['Upcoming', 'rb-up'], ['In Progress', 'rb-ip'], ['On Hold', 'rb-oh'], ['Completed', 'rb-cp']
+  ]);
+  const KNOWN_SHEETS = new Set(['meta', 'releases', 'users', 'tasks', 'components', 'images']);
+  const MAX_FILE_BYTES = 15 * 1024 * 1024;
+  const MAX_NOTE_WARN = 30000;
+  const NAME_RE = /^[A-Z0-9@#$]{1,8}$/;
+  const IMG_TAG_RE = /\[img:([A-Za-z0-9_-]+)\]/g;
+
+  const LS_USER = 'releaseTracker.user';
+  const LS_VIEW = 'releaseTracker.view';
+  const LS_CONFIRM = 'releaseTracker.confirmStatus';
+  const LS_ONENOTE = 'releaseTracker.oneNote';
+  const LS_THEME = 'releaseTracker.theme';
+
+  const MSG = {
+    addUpcoming: 'Upcoming release can only have tasks, not changes. Set the release to In Progress to add changes.',
+    addOnHold: 'This release is On Hold. Set it to In Progress to add or change components.',
+    addCompleted: 'This release is Completed. Reopen it to make changes.',
+    startTaskBlocked: 'This release is not In Progress. Start the release before starting its tasks.',
+    notStartedWithTicks: 'Some components are ticked. Please mark this task On Hold instead.',
+    chkDisabled: 'Set the task to In Progress to tick components.',
+    excelLocked: 'Could not write to the Excel file. If it is open in Excel, close it and try again.'
+  };
+
+  const hasFS = typeof window.showOpenFilePicker === 'function' && typeof window.showSaveFilePicker === 'function';
+  const $ = s => document.querySelector(s);
+
+  /* ================= STATE ================= */
+  let state = emptyState();
+  let extraSheets = new Map(); // preserve any unknown sheets user added in Excel
+  let storageMode = 'none';    // 'server' | 'fs' | 'idb'
+  let serverInfo = null;
+  let handle = null;
+  let currentFileName = 'Release_Tracker.xlsx';
+  let fileLastModified = null;
+  let lastSaved = null;
+  let saveErr = '';
+  let dirtyCount = 0;
+
+  let curUser = '*';
+  let F_rel = null;            // '__all' | release name
+  let F_status = '';
+  let F_sel = null;            // selected task ID
+  let F_compId = null;         // open component ID (if on component page)
+  let F_taskTab = 'components';// 'components' | 'analysis' | 'allchanges'
+  let F_completedOpen = false;
+  let view = 'list';
+  let confirmStatus = true;
+  let showOneNote = false;
+  let drawerOpen = false;
+  let commitQueue = Promise.resolve();
+  let autosaveTimer = null;
+  let activeEditorSaveFn = null;
+
+  function emptyState() {
+    return { meta: { schema: SCHEMA_VERSION }, releases: [], users: [], tasks: [], components: [], images: [] };
+  }
+
+  /* ================= HELPERS ================= */
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+  const norm = s => String(s ?? '').trim().toLowerCase();
+  const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+  const nowStr = () => new Date().toLocaleString('en-IN', {
+    day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
+  });
+  const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+
+  const isEveryone = () => !curUser || curUser === '*';
+  const findRelease = n => state.releases.find(r => norm(r.name) === norm(n));
+  const findUser = n => state.users.find(u => norm(u.name) === norm(n));
+  const findTask = id => state.tasks.find(t => norm(t.id) === norm(id));
+  const findComp = cid => state.components.find(c => norm(c.id) === norm(cid));
+  const compsOfTask = tid => state.components.filter(c => norm(c.taskId) === norm(tid));
+  const ownerMatch = t => isEveryone() || norm(t.user) === norm(curUser);
+  const isOwnerOfTask = t => !isEveryone() && norm(t.user) === norm(curUser);
+  const safeTaskStatus = s => TASK_STATUS_SET.has(String(s || '').trim()) ? String(s).trim() : 'Not Started';
+  const safeRelStatus = s => REL_STATUS_SET.has(String(s || '').trim()) ? String(s).trim() : 'Upcoming';
+  const relOfTask = t => findRelease(t?.release);
+
+  function relBlockedMsg(rel, kind = 'changes') {
+    if (!rel) return '';
+    if (rel.status === 'Completed') return MSG.addCompleted;
+    if (kind === 'task') return '';
+    if (rel.status === 'Upcoming') return MSG.addUpcoming;
+    if (rel.status === 'On Hold') return MSG.addOnHold;
+    return '';
+  }
+
+  function deriveJclName(name, targetEnv) {
+    const clean = String(name || '').trim().toUpperCase();
+    if (clean.length < 3 || !ENV_LETTER[targetEnv]) return null;
+    return clean[0] + ENV_LETTER[targetEnv] + clean.slice(2);
+  }
+
+  function nextCompId() {
+    let max = 0;
+    state.components.forEach(c => {
+      const m = /^C(\d+)$/i.exec(String(c.id || '').trim());
+      if (m) max = Math.max(max, Number(m[1]));
+    });
+    return 'C' + String(max + 1).padStart(4, '0');
+  }
+
+  function nextImageNumForTask(taskId) {
+    let max = 0;
+    const prefix = `T${String(taskId).replace(/[^A-Za-z0-9_-]/g, '')}-`.toLowerCase();
+    state.images.forEach(img => {
+      if (norm(img.taskId) !== norm(taskId)) return;
+      const id = String(img.id || '').trim();
+      if (id.toLowerCase().startsWith(prefix)) {
+        const n = Number(id.slice(prefix.length));
+        if (Number.isFinite(n)) max = Math.max(max, n);
+      }
+    });
+    return max + 1;
+  }
+
+  function relAgo(ts) {
+    if (!ts) return 'Connected';
+    const sec = Math.floor((Date.now() - ts) / 1000);
+    if (sec < 5) return 'Saved just now';
+    if (sec < 60) return `Saved ${sec}s ago`;
+    const min = Math.floor(sec / 60);
+    return `Saved ${min}m ago`;
+  }
+
+  function toast(msg, type = '', duration = 3400) {
+    const box = $('#toast');
+    const el = document.createElement('div');
+    el.className = `t ${type}`;
+    el.textContent = msg;
+    box.appendChild(el);
+    setTimeout(() => el.remove(), duration);
+  }
+
+  function toastUndo(msg, undoFn) {
+    const box = $('#toast');
+    const el = document.createElement('div');
+    el.className = 't ok';
+    el.innerHTML = `<span>${esc(msg)}</span><button type="button">Undo</button>`;
+    const tm = setTimeout(() => el.remove(), 7000);
+    el.querySelector('button').addEventListener('click', () => {
+      clearTimeout(tm);
+      el.remove();
+      undoFn();
+    });
+    box.appendChild(el);
+  }
+
+  async function copyText(txt) {
+    try {
+      await navigator.clipboard.writeText(txt);
+      return true;
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = txt;
+      ta.className = 'copy-helper';
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch {}
+      ta.remove();
+      return ok;
+    }
+  }
+
+  function triggerBlobDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function sanitizeSheetName(raw, usedSet) {
+    let base = String(raw || 'Release').replace(/[\\/?*[\]:]/g, ' ').replace(/^'+|'+$/g, '').trim().slice(0, 31) || 'Release';
+    let candidate = base;
+    let i = 2;
+    while (usedSet.has(candidate.toLowerCase()) || KNOWN_SHEETS.has(candidate.toLowerCase())) {
+      const suf = ` (${i++})`;
+      candidate = (base.slice(0, Math.max(1, 31 - suf.length)) + suf).slice(0, 31);
+    }
+    usedSet.add(candidate.toLowerCase());
+    return candidate;
+  }
+
+  function forceStringCells(ws) {
+    Object.keys(ws).forEach(addr => {
+      if (addr.startsWith('!')) return;
+      const cell = ws[addr];
+      if (cell && typeof cell === 'object' && typeof cell.v === 'string' && /^[\s]*[=+\-@\t\r]/.test(cell.v)) {
+        cell.t = 's';
+        delete cell.f;
+      }
+    });
+  }
+
+  function isValidXlsxBytes(buf) {
+    if (!buf || buf.byteLength < 4 || buf.byteLength > MAX_FILE_BYTES) return false;
+    const u = new Uint8Array(buf, 0, 4);
+    return u[0] === 0x50 && u[1] === 0x4b && u[2] === 0x03 && u[3] === 0x04;
+  }
+
+  /* ================= THEME ================= */
+  function applyTheme(t) {
+    document.documentElement.setAttribute('data-theme', t);
+    lsSet(LS_THEME, t);
+    const b = $('#btnTheme');
+    if (b) b.textContent = t === 'dark' ? '☀️' : '🌙';
+  }
+  function initTheme() {
+    const saved = lsGet(LS_THEME);
+    if (saved === 'dark' || saved === 'light') { applyTheme(saved); return; }
+    applyTheme(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  }
+
+  /* ================= INDEXEDDB ================= */
+  function idb() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('release-tracker-v2', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+  }
+  async function kvSet(k, v) {
+    try {
+      const d = await idb();
+      await new Promise((res, rej) => {
+        const tx = d.transaction('kv', 'readwrite');
+        tx.objectStore('kv').put(v, k);
+        tx.oncomplete = res;
+        tx.onerror = () => rej(tx.error);
+      });
+    } catch {}
+  }
+  async function kvGet(k) {
+    try {
+      const d = await idb();
+      return await new Promise((res, rej) => {
+        const tx = d.transaction('kv', 'readonly');
+        const q = tx.objectStore('kv').get(k);
+        q.onsuccess = () => res(q.result);
+        q.onerror = () => rej(q.error);
+      });
+    } catch { return undefined; }
+  }
+
+  /* ================= DIALOGS ================= */
+  function modal(html, wide = false) {
+    const ov = document.createElement('div');
+    ov.className = 'overlay';
+    ov.innerHTML = `<div class="dlg ${wide ? 'dlg-wide' : ''}" role="dialog" aria-modal="true">${html}</div>`;
+    document.body.appendChild(ov);
+    return ov;
+  }
+
+  function alertBox(title, msg) {
+    return new Promise(res => {
+      const ov = modal(`
+        <h3>${esc(title)}</h3>
+        <p>${esc(msg)}</p>
+        <div class="dact"><button type="button" class="btn" data-a="ok">OK</button></div>
+      `);
+      const done = () => { document.removeEventListener('keydown', kd); ov.remove(); res(); };
+      const kd = e => { if (e.key === 'Escape' || e.key === 'Enter') done(); };
+      document.addEventListener('keydown', kd);
+      ov.addEventListener('click', e => { if (e.target === ov || e.target.dataset.a === 'ok') done(); });
+    });
+  }
+
+  function confirmBox(title, line1, line2 = '', okLabel = 'Yes', noLabel = 'No', danger = false) {
+    return new Promise(res => {
+      const ov = modal(`
+        <h3>${esc(title)}</h3>
+        <p>${esc(line1)}</p>
+        ${line2 ? `<p class="muted-text">${esc(line2)}</p>` : ''}
+        <div class="dact">
+          <button type="button" class="btn ghost" data-a="no">${esc(noLabel)}</button>
+          <button type="button" class="btn ${danger ? 'danger' : ''}" data-a="yes">${esc(okLabel)}</button>
+        </div>
+      `);
+      const done = v => { document.removeEventListener('keydown', kd); ov.remove(); res(v); };
+      const kd = e => {
+        if (e.key === 'Escape') done(false);
+        if (e.key === 'Enter') done(true);
+      };
+      document.addEventListener('keydown', kd);
+      ov.addEventListener('click', e => {
+        const a = e.target.dataset.a;
+        if (a === 'yes') done(true);
+        else if (a === 'no' || e.target === ov) done(false);
+      });
+    });
+  }
+
+  /* ================= EXCEL SCHEMA 2 I/O (NO MIGRATION) ================= */
+  function checkSheetJs() {
+    if (typeof window.XLSX === 'undefined') throw new Error('SheetJS (vendor/xlsx.full.min.js) failed to load.');
+  }
+
+  function isSchema2Workbook(wb) {
+    const ms = wb.Sheets['Meta'];
+    if (!ms) return false;
+    const rows = XLSX.utils.sheet_to_json(ms, { defval: '', raw: false });
+    const rec = rows.find(r => String(r['Key'] || '').trim().toLowerCase() === 'schema');
+    return Boolean(rec && String(rec['Value'] || '').trim() === SCHEMA_VERSION);
+  }
+
+  function workbookToState(wb) {
+    if (!isSchema2Workbook(wb)) {
+      const err = new Error('This Excel file uses a different schema (not Schema 2). No data was modified or deleted. Please choose a Schema 2 Excel file or create a new Excel file.');
+      err.code = 'SCHEMA_MISMATCH';
+      throw err;
+    }
+
+    const out = emptyState();
+    extraSheets = new Map();
+    wb.SheetNames.forEach(name => {
+      if (!KNOWN_SHEETS.has(name.toLowerCase()) && !state.releases.some(r => r.name === name)) {
+        extraSheets.set(name, wb.Sheets[name]);
+      }
+    });
+
+    if (wb.Sheets['Releases']) {
+      XLSX.utils.sheet_to_json(wb.Sheets['Releases'], { defval: '', raw: false }).forEach(r => {
+        const name = String(r['Release No'] ?? '').trim();
+        if (!name || out.releases.some(x => norm(x.name) === norm(name))) return;
+        out.releases.push({
+          name,
+          status: safeRelStatus(r['Status']),
+          notes: String(r['Notes'] ?? ''),
+          created: String(r['Created'] ?? ''),
+          completedOn: String(r['Completed On'] ?? '')
+        });
+      });
+    }
+    if (wb.Sheets['Users']) {
+      XLSX.utils.sheet_to_json(wb.Sheets['Users'], { defval: '', raw: false }).forEach(r => {
+        const name = String(r['User'] ?? '').trim();
+        if (!name || out.users.some(x => norm(x.name) === norm(name))) return;
+        out.users.push({ name, created: String(r['Added'] ?? '') });
+      });
+    }
+    if (wb.Sheets['Tasks']) {
+      XLSX.utils.sheet_to_json(wb.Sheets['Tasks'], { defval: '', raw: false }).forEach(r => {
+        const id = String(r['Task ID'] ?? '').trim();
+        if (!id || out.tasks.some(x => norm(x.id) === norm(id))) return;
+        out.tasks.push({
+          release: String(r['Release No'] ?? '').trim(),
+          id,
+          user: String(r['User'] ?? '').trim(),
+          name: String(r['Task Name'] ?? '').trim(),
+          desc: String(r['Description'] ?? ''),
+          analysis: String(r['Analysis'] ?? ''),
+          remarks: String(r['Remarks'] ?? ''),
+          status: safeTaskStatus(r['Status']),
+          updated: String(r['Last Updated'] ?? '')
+        });
+      });
+    }
+    if (wb.Sheets['Components']) {
+      XLSX.utils.sheet_to_json(wb.Sheets['Components'], { defval: '', raw: false }).forEach(r => {
+        const id = String(r['Comp ID'] ?? '').trim();
+        const taskId = String(r['Task ID'] ?? '').trim();
+        const type = String(r['Type'] ?? '').trim().toUpperCase();
+        const nameRaw = String(r['Name'] ?? '').trim();
+        if (!id || !taskId || !COMP_TYPES.includes(type) || !nameRaw) return;
+        const env = type === 'JCL' ? String(r['Env'] ?? '').trim().toUpperCase() : '';
+        const name = type === 'FILES' ? nameRaw : nameRaw.toUpperCase();
+        const done = String(r['Done'] ?? '').trim().toUpperCase() === 'TRUE';
+        out.components.push({
+          id, taskId, type, env, name, done,
+          notes: String(r['Change Notes'] ?? ''),
+          added: String(r['Added'] ?? ''),
+          updated: String(r['Updated'] ?? '')
+        });
+      });
+    }
+    if (wb.Sheets['Images']) {
+      XLSX.utils.sheet_to_json(wb.Sheets['Images'], { defval: '', raw: false }).forEach(r => {
+        const id = String(r['Image ID'] ?? '').trim();
+        const taskId = String(r['Task ID'] ?? '').trim();
+        if (!id || !taskId) return;
+        out.images.push({
+          id, taskId,
+          where: String(r['Where'] ?? ''),
+          fileName: String(r['File Name'] ?? `${id}.png`),
+          addedBy: String(r['Added By'] ?? ''),
+          addedOn: String(r['Added On'] ?? ''),
+          deleted: String(r['Deleted'] ?? '').trim().toUpperCase() === 'TRUE'
+        });
+      });
+    }
+    return out;
+  }
+
+  function stateToWorkbook() {
+    checkSheetJs();
+    const wb = XLSX.utils.book_new();
+    const addSheet = (name, head, rows, cols) => {
+      const ws = XLSX.utils.aoa_to_sheet([head, ...rows]);
+      if (cols) ws['!cols'] = cols.map(wch => ({ wch }));
+      forceStringCells(ws);
+      XLSX.utils.book_append_sheet(wb, ws, name);
+    };
+
+    addSheet('Meta', META_HEAD, [['schema', SCHEMA_VERSION]], [16, 16]);
+    addSheet('Releases', REL_HEAD, state.releases.map(r => [r.name, r.status, r.notes, r.created, r.completedOn || '']), [18, 14, 34, 22, 22]);
+    addSheet('Users', USER_HEAD, state.users.map(u => [u.name, u.created]), [24, 22]);
+    addSheet('Tasks', TASK_HEAD, state.tasks.map(t => [t.release, t.id, t.user, t.name, t.desc, t.analysis, t.remarks, t.status, t.updated]), [16, 10, 16, 28, 36, 36, 30, 14, 22]);
+    addSheet('Components', COMP_HEAD, state.components.map(c => [c.id, c.taskId, c.type, c.env, c.name, c.done ? 'TRUE' : 'FALSE', c.notes, c.added, c.updated]), [10, 10, 12, 8, 28, 8, 46, 22, 22]);
+    addSheet('Images', IMG_HEAD, state.images.map(i => [i.id, i.taskId, i.where, i.fileName, i.addedBy, i.addedOn, i.deleted ? 'TRUE' : 'FALSE']), [16, 10, 22, 20, 16, 22, 9]);
+
+    // Preserve unknown user sheets (except old read-only release tabs we rewrite below)
+    const releaseSheetNames = new Set(state.releases.map(r => r.name.toLowerCase()));
+    extraSheets.forEach((ws, name) => {
+      if (!releaseSheetNames.has(name.toLowerCase()) && !wb.SheetNames.includes(name)) {
+        XLSX.utils.book_append_sheet(wb, ws, name);
+      }
+    });
+
+    // FEATURE: releaseTabs
+    if (FEATURES.releaseTabs) {
+      const used = new Set(wb.SheetNames.map(n => n.toLowerCase()));
+      state.releases.forEach(r => {
+        const nm = sanitizeSheetName(r.name, used);
+        const relTaskIds = new Set(state.tasks.filter(t => norm(t.release) === norm(r.name)).map(t => norm(t.id)));
+        const rows = state.components
+          .filter(c => relTaskIds.has(norm(c.taskId)))
+          .map(c => [c.taskId, c.type, c.env, c.name, c.done ? 'TRUE' : 'FALSE']);
+        addSheet(nm, ['Task ID', 'Type', 'Env', 'Name', 'Done'], rows, [10, 12, 8, 30, 8]);
+      });
+    }
+    // /FEATURE: releaseTabs
+
+    return wb;
+  }
+
+  function buildXlsxArray() {
+    return XLSX.write(stateToWorkbook(), { type: 'array', bookType: 'xlsx' });
+  }
+
+  function readWorkbookBuffer(buf) {
+    checkSheetJs();
+    if (!buf || !buf.byteLength) return emptyState();
+    if (!isValidXlsxBytes(buf)) throw new Error('Selected file is not a valid .xlsx Excel workbook.');
+    const wb = XLSX.read(buf, { type: 'array', cellFormula: false, cellHTML: false, cellStyles: false });
+    return workbookToState(wb);
+  }
+
+  /* ================= STORAGE BACKENDS (NODE SERVER / FS / IDB) ================= */
+  async function probeLocalServer() {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (!res.ok) return null;
+      const j = await res.json();
+      return (j && j.ok && j.mode === 'local-server') ? j : null;
+    } catch { return null; }
+  }
+
+  async function ensurePermission(h) {
+    try {
+      if ((await h.queryPermission({ mode: 'readwrite' })) === 'granted') return true;
+      return (await h.requestPermission({ mode: 'readwrite' })) === 'granted';
+    } catch { return false; }
+  }
+
+  async function loadFromDisk() {
+    if (storageMode === 'server') {
+      const res = await fetch('/api/workbook', { cache: 'no-store' });
+      if (res.status === 404) { state = emptyState(); fileLastModified = null; return; }
+      if (!res.ok) throw new Error('Could not read workbook from local server.');
+      const buf = new Uint8Array(await res.arrayBuffer());
+      state = readWorkbookBuffer(buf);
+      fileLastModified = res.headers.get('X-File-Mtime') || null;
+      currentFileName = serverInfo ? serverInfo.fileName : currentFileName;
+      return;
+    }
+    if (storageMode === 'fs' && handle) {
+      const f = await handle.getFile();
+      fileLastModified = f.lastModified;
+      currentFileName = f.name;
+      const buf = new Uint8Array(await f.arrayBuffer());
+      state = readWorkbookBuffer(buf);
+      return;
+    }
+    if (storageMode === 'idb') {
+      const saved = await kvGet('workbookState');
+      if (saved && saved.meta && saved.meta.schema === SCHEMA_VERSION) state = saved;
+      else state = emptyState();
+    }
+  }
+
+  async function saveToDisk() {
+    const data = buildXlsxArray();
+    if (storageMode === 'server') {
+      const headers = {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'X-RT-Token': serverInfo.token
+      };
+      if (fileLastModified) headers['X-Expected-Mtime'] = String(fileLastModified);
+      const res = await fetch('/api/workbook', { method: 'PUT', headers, body: data });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || MSG.excelLocked);
+      fileLastModified = String(j.mtime || '');
+      lastSaved = Date.now();
+      saveErr = '';
+      updateSaveChip();
+      return;
+    }
+    if (storageMode === 'fs' && handle) {
+      if (!(await ensurePermission(handle))) throw new Error('Write permission denied.');
+      const w = await handle.createWritable();
+      try {
+        await w.write(data);
+        await w.close();
+      } catch (e) {
+        try { await w.abort(); } catch {}
+        throw new Error(MSG.excelLocked);
+      }
+      const f = await handle.getFile();
+      fileLastModified = f.lastModified;
+      lastSaved = Date.now();
+      saveErr = '';
+      updateSaveChip();
+      return;
+    }
+    if (storageMode === 'idb') {
+      await kvSet('workbookState', state);
+      dirtyCount++;
+      lastSaved = Date.now();
+      saveErr = '';
+      updateSaveChip();
+    }
+  }
+
+  // Reload-before-write commit(mutator)
+  function commit(mutator) {
+    const run = async () => {
+      try {
+        if (storageMode === 'fs' && handle) {
+          if (!(await ensurePermission(handle))) throw new Error('Write permission denied.');
+          await loadFromDisk();
+        } else if (storageMode === 'server' && serverInfo && serverInfo.exists) {
+          await loadFromDisk();
+        }
+        const res = await mutator();
+        await saveToDisk();
+        if (storageMode === 'server') serverInfo.exists = true;
+        return res;
+      } catch (err) {
+        saveErr = err.message || MSG.excelLocked;
+        updateSaveChip();
+        throw err;
+      }
+    };
+    const p = commitQueue.then(run, run);
+    commitQueue = p.catch(() => {});
+    return p;
+  }
+
+  function updateSaveChip() {
+    const dot = $('#saveDot'), txt = $('#saveText');
+    if (!dot || !txt) return;
+    if (saveErr) {
+      dot.className = 'dot err';
+      txt.textContent = 'Not saved!';
+      txt.title = saveErr;
+      return;
+    }
+    dot.className = 'dot ok';
+    txt.textContent = storageMode === 'idb' ? (dirtyCount ? `${dirtyCount} unexported` : 'Local browser') : relAgo(lastSaved);
+    txt.title = '';
+  }
+
+  /* ================= SCREENSHOTS (VIA NODE SERVER) ================= */
+  async function saveImagePng(taskId, blob) {
+    if (storageMode !== 'server') {
+      throw new Error('Screenshots require running the local Node server (`node server.js`).');
+    }
+    const startNum = nextImageNumForTask(taskId);
+    const res = await fetch('/api/images', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'image/png',
+        'X-RT-Token': serverInfo.token,
+        'X-Task-Id': taskId,
+        'X-Start-Num': String(startNum)
+      },
+      body: blob
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || 'Could not save screenshot.');
+    return j; // { ok, imageId, fileName }
+  }
+
+  async function canvasToPngBlob(sourceBlob) {
+    try {
+      const bmp = await createImageBitmap(sourceBlob);
+      const c = document.createElement('canvas');
+      c.width = bmp.width;
+      c.height = bmp.height;
+      c.getContext('2d').drawImage(bmp, 0, 0);
+      return await new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('PNG conversion failed.')), 'image/png'));
+    } catch {
+      const url = URL.createObjectURL(sourceBlob);
+      try {
+        const img = new Image();
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth || img.width;
+        c.height = img.naturalHeight || img.height;
+        c.getContext('2d').drawImage(img, 0, 0);
+        return await new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('PNG conversion failed.')), 'image/png'));
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+  }
+
+  async function handleImagePaste(e, textarea, taskId, whereLabel) {
+    const cd = e.clipboardData || window.clipboardData;
+    if (!cd) return;
+    let raw = null;
+    if (cd.items && cd.items.length) {
+      const imgItem = [...cd.items].find(it => (it.type && it.type.startsWith('image/')) || (it.kind === 'file' && (!it.type || it.type.startsWith('image/'))));
+      if (imgItem) raw = imgItem.getAsFile();
+    }
+    if (!raw && cd.files && cd.files.length) {
+      raw = [...cd.files].find(f => !f.type || f.type.startsWith('image/')) || null;
+    }
+    if (!raw) return;
+
+    e.preventDefault();
+    const start = textarea.selectionStart ?? textarea.value.length;
+    const end = textarea.selectionEnd ?? start;
+    try {
+      const png = raw.type === 'image/png' ? raw : await canvasToPngBlob(raw);
+      const saved = await saveImagePng(taskId, png);
+      await commit(() => {
+        state.images.push({
+          id: saved.imageId,
+          taskId,
+          where: whereLabel,
+          fileName: saved.fileName,
+          addedBy: isEveryone() ? 'Unknown' : curUser,
+          addedOn: nowStr(),
+          deleted: false
+        });
+      });
+      const tag = `[img:${saved.imageId}]`;
+      textarea.value = textarea.value.slice(0, start) + tag + textarea.value.slice(end);
+      textarea.selectionStart = textarea.selectionEnd = start + tag.length;
+      textarea.focus();
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      toast(`Saved screenshot ${saved.fileName}`, 'ok');
+    } catch (err) {
+      alertBox('Screenshot error', err.message);
+    }
+  }
+
+  function renderRichNotesHtml(text) {
+    const safe = esc(text || '');
+    return safe.replace(/\[img:([A-Za-z0-9_-]+)\]/g, (_, id) => {
+      const rec = state.images.find(x => norm(x.id) === norm(id));
+      const fileName = rec ? rec.fileName : `${id}.png`;
+      if (storageMode !== 'server') {
+        return `<span class="img-missing">Image ${esc(id)} (run node server.js to view)</span>`;
+      }
+      return `<img class="notes-img" data-img-id="${esc(id)}" src="/api/images/${encodeURIComponent(fileName)}" alt="Screenshot ${esc(id)}" loading="lazy">`;
+    });
+  }
+
+  function openLightbox(src, alt) {
+    const ov = modal(`<div style="text-align:center"><img class="lightbox-img" src="${esc(src)}" alt="${esc(alt)}"><div class="dact"><button type="button" class="btn ghost sm" data-a="close">Close</button></div></div>`, true);
+    const done = () => { document.removeEventListener('keydown', kd); ov.remove(); };
+    const kd = e => { if (e.key === 'Escape') done(); };
+    document.addEventListener('keydown', kd);
+    ov.addEventListener('click', e => { if (e.target === ov || e.target.dataset.a === 'close') done(); });
+  }
+
+  /* ================= GATE & CONNECT ================= */
+  function showSchemaWarning(msg) {
+    const w = $('#gateWarn');
+    if (!w) return;
+    w.classList.remove('hidden');
+    w.innerHTML = `<b>⚠ Different Excel Schema Detected</b>${esc(msg)}`;
+  }
+
+  async function showGate() {
+    $('#gatePage').classList.remove('hidden');
+    $('#app').classList.add('hidden');
+    $('#tabs').classList.add('hidden');
+    $('#fileChip').classList.add('hidden');
+    $('#userChip').classList.add('hidden');
+    $('#btnSettings').classList.add('hidden');
+    if ($('#globalFindWrap')) $('#globalFindWrap').classList.add('hidden');
+
+    const btnRec = $('#btnReconnect');
+    if (storageMode === 'server') {
+      $('#gateBadge').textContent = 'Node Local Server · Schema 2';
+      $('#gateTitle').textContent = serverInfo.exists ? 'Open your Release Tracker' : 'Create your Schema 2 Excel';
+      $('#gateText').innerHTML = `Connected to <code>${esc(serverInfo.fileName)}</code>. Screenshots save in <code>data/${esc(serverInfo.screenshotDir || 'screenshots')}/</code>.`;
+      btnRec.classList.toggle('hidden', !serverInfo.exists);
+      btnRec.textContent = `▶ Continue with ${serverInfo.fileName}`;
+    } else if (storageMode === 'fs') {
+      const h = await kvGet('handle');
+      btnRec.classList.toggle('hidden', !h);
+      if (h) btnRec.textContent = `▶ Continue with ${h.name}`;
+    } else {
+      btnRec.classList.add('hidden');
+      $('#gateBadge').textContent = 'Browser Mode (Export .xlsx)';
+      const card = $('#gateModeCard');
+      card.classList.remove('hidden');
+      card.textContent = 'For automatic single-file saving and screenshots in Safari/Chrome/Edge, run `node server.js` in the project folder.';
+    }
+  }
+
+  async function enterApp(fileName) {
+    currentFileName = fileName;
+    $('#fileName').textContent = fileName;
+    $('#gateWarn').classList.add('hidden');
+    $('#gatePage').classList.add('hidden');
+    $('#app').classList.remove('hidden');
+    $('#tabs').classList.remove('hidden');
+    $('#fileChip').classList.remove('hidden');
+    $('#userChip').classList.remove('hidden');
+    $('#btnSettings').classList.remove('hidden');
+    $('#btnExportHeader').classList.toggle('hidden', storageMode !== 'idb');
+    if (FEATURES.globalFind && $('#globalFindWrap')) $('#globalFindWrap').classList.remove('hidden');
+    updateSaveChip();
+
+    await ensureUser();
+    pickDefaultRelease();
+    showTab('home');
+    renderAll();
+  }
+
+  async function createNewExcel() {
+    try {
+      if (storageMode === 'server') {
+        if (serverInfo.exists) {
+          const ok = await confirmBox('Replace existing workbook?', `${serverInfo.fileName} already exists. Creating a new Schema 2 workbook will overwrite it.`, 'Only continue if you want to start fresh.', 'Create new', 'Cancel', true);
+          if (!ok) return;
+        }
+        state = emptyState();
+        extraSheets = new Map();
+        await saveToDisk();
+        serverInfo.exists = true;
+        await enterApp(serverInfo.fileName);
+        return;
+      }
+      if (storageMode === 'fs') {
+        const h = await window.showSaveFilePicker({
+          suggestedName: 'Release_Tracker.xlsx',
+          types: [{ description: 'Excel', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }]
+        });
+        handle = h;
+        await kvSet('handle', h);
+        state = emptyState();
+        extraSheets = new Map();
+        await saveToDisk();
+        await enterApp(h.name);
+        return;
+      }
+      state = emptyState();
+      extraSheets = new Map();
+      await kvSet('workbookState', state);
+      await enterApp('Release_Tracker.xlsx');
+    } catch (err) {
+      if (err.name !== 'AbortError') toast(err.message, 'err');
+    }
+  }
+
+  async function openExistingExcel() {
+    try {
+      if (storageMode === 'server') {
+        try {
+          await loadFromDisk();
+          await enterApp(serverInfo.fileName);
+        } catch (err) {
+          if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
+          else toast(err.message, 'err');
+        }
+        return;
+      }
+      if (storageMode === 'fs') {
+        const [h] = await window.showOpenFilePicker({
+          types: [{ description: 'Excel', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }]
+        });
+        handle = h;
+        await kvSet('handle', h);
+        try {
+          await loadFromDisk();
+          await enterApp(h.name);
+        } catch (err) {
+          if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
+          else toast(err.message, 'err');
+        }
+        return;
+      }
+      $('#fileFallback').click();
+    } catch (err) {
+      if (err.name !== 'AbortError') toast(err.message, 'err');
+    }
+  }
+
+  async function reconnectExcel() {
+    try {
+      if (storageMode === 'server') {
+        await loadFromDisk();
+        await enterApp(serverInfo.fileName);
+        return;
+      }
+      if (storageMode === 'fs') {
+        const h = await kvGet('handle');
+        if (!h) return;
+        if (!(await ensurePermission(h))) return toast('Permission denied.', 'err');
+        handle = h;
+        await loadFromDisk();
+        await enterApp(h.name);
+      }
+    } catch (err) {
+      if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
+      else toast(err.message, 'err');
+    }
+  }
+
+  /* ================= USERS ================= */
+  async function ensureUser() {
+    const saved = lsGet(LS_USER);
+    if (saved === '*' || (saved && findUser(saved))) {
+      curUser = saved === '*' ? '*' : findUser(saved).name;
+      fillUserSelect();
+      return;
+    }
+    if (!state.users.length) { curUser = '*'; fillUserSelect(); return; }
+    await askWho();
+  }
+
+  function askWho() {
+    return new Promise(res => {
+      const ov = modal(`
+        <h3>Who is using this?</h3>
+        <p>Select your name to filter your releases and Analysis tab.</p>
+        <div class="dlg-row">${state.users.map(u => `<button type="button" class="btn ghost sm" data-pick-u="${esc(u.name)}">👤 ${esc(u.name)}</button>`).join('')}</div>
+        <label for="whoNew">Or enter a new name</label>
+        <input id="whoNew" type="text" placeholder="e.g. Asha">
+        <div class="dact">
+          <button type="button" class="btn ghost" data-a="all">Show everyone</button>
+          <button type="button" class="btn" data-a="add">Continue</button>
+        </div>
+      `);
+      const done = async v => {
+        ov.remove();
+        curUser = v;
+        lsSet(LS_USER, v);
+        fillUserSelect();
+        res();
+      };
+      ov.addEventListener('click', async e => {
+        const pu = e.target.closest('[data-pick-u]');
+        if (pu) { done(pu.dataset.pickU); return; }
+        if (e.target.dataset.a === 'all') { done('*'); return; }
+        if (e.target.dataset.a === 'add') {
+          const nm = ov.querySelector('#whoNew').value.trim();
+          if (!nm) return toast('Enter a name or click Show everyone.', 'err');
+          await commit(() => { if (!findUser(nm)) state.users.push({ name: nm, created: nowStr() }); });
+          done(nm);
+        }
+      });
+    });
+  }
+
+  function fillUserSelect() {
+    const sel = $('#userSelect');
+    if (!sel) return;
+    sel.innerHTML = [
+      `<option value="*">👥 Everyone</option>`,
+      ...state.users.map(u => `<option value="${esc(u.name)}">👤 ${esc(u.name)}</option>`),
+      `<option value="__add">➕ Add new person…</option>`
+    ].join('');
+    sel.value = curUser;
+  }
+
+  /* ================= PROGRESS & CLASH DETECTION ================= */
+  function taskProgress(t) {
+    const cs = compsOfTask(t.id);
+    if (!cs.length) return { done: 0, total: 0, pct: 0 };
+    const done = cs.filter(c => c.done).length;
+    return { done, total: cs.length, pct: Math.round(done * 100 / cs.length) };
+  }
+
+  function releaseProgress(relName) {
+    const ts = state.tasks.filter(t => norm(t.release) === norm(relName));
+    const ps = ts.map(taskProgress).filter(p => p.total > 0);
+    if (!ps.length) return { total: 0, pct: 0 };
+    return { total: ps.length, pct: Math.round(ps.reduce((s, p) => s + p.pct, 0) / ps.length) };
+  }
+
+  function barHtml(pct, total) {
+    if (!total) return `<span class="none">No components</span>`;
+    return `<div class="prog"><progress class="pbar ${pct === 100 ? 'full' : ''}" max="100" value="${pct}"></progress><span>${pct}%</span></div>`;
+  }
+
+  function findClashes(type, env, name, excludeTaskId) {
+    if (!CLASH_TYPES.has(type)) return [];
+    const targetName = String(name || '').trim().toUpperCase();
+    const targetEnv = type === 'JCL' ? String(env || '').trim().toUpperCase() : '';
+    const hits = [];
+    state.components.forEach(c => {
+      if (norm(c.taskId) === norm(excludeTaskId)) return;
+      if (c.type !== type) return;
+      if (type === 'JCL' && c.env !== targetEnv) return;
+      if (String(c.name || '').trim().toUpperCase() !== targetName) return;
+      const otherTask = findTask(c.taskId);
+      if (!otherTask) return;
+      const otherRel = relOfTask(otherTask);
+      if (!otherRel || (otherRel.status !== 'In Progress' && otherRel.status !== 'On Hold')) return;
+      hits.push({ comp: c, task: otherTask, rel: otherRel, isOpen: otherTask.status !== 'Completed' });
+    });
+    return hits;
+  }
+
+  function clashText(h, compName) {
+    if (h.isOpen) return `⚠ ${compName} is also changed in task ${h.task.id} (${h.task.user || 'Unassigned'}, ${h.rel.name} – ${h.rel.status})`;
+    return `ℹ ${compName} was changed in task ${h.task.id} (Completed, ${h.rel.name} – ${h.rel.status})`;
+  }
+
+  /* ================= TAG PARSER ================= */
+  function parseTagInput(rawText) {
+    const lines = String(rawText || '').split(/[\n\r]+/);
+    let curType = null;
+    let curEnvs = [];
+    let inJcl = false;
+    const items = [];
+    const errors = [];
+    const warnings = [];
+    const seen = new Set();
+
+    lines.forEach((rawLine, idx) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      const lineNo = idx + 1;
+
+      if (line.startsWith('#')) {
+        const toks = line.split(/\s+/);
+        const lowerToks = toks.map(t => t.toLowerCase());
+        const envToks = [];
+        let handled = true;
+        for (const t of lowerToks) {
+          if (t === '#cobol') { curType = 'COBOL'; inJcl = false; curEnvs = []; }
+          else if (t === '#copybook' || t === '#copybooks') { curType = 'COPYBOOK'; inJcl = false; curEnvs = []; }
+          else if (t === '#files' || t === '#file') { curType = 'FILES'; inJcl = false; curEnvs = []; }
+          else if (t === '#compile') { curType = 'COMPILE'; inJcl = false; curEnvs = []; }
+          else if (t === '#jcl') { curType = 'JCL'; inJcl = true; curEnvs = []; }
+          else if (t === '#dwlg') envToks.push('DWLG');
+          else if (t === '#ddlg') envToks.push('DDLG');
+          else if (t === '#dilg') envToks.push('DILG');
+          else if (t === '#prod' || t === '#dplg') envToks.push('PROD');
+          else {
+            errors.push(`Line ${lineNo}: Unknown tag ${toks[lowerToks.indexOf(t)]}`);
+            curType = null; curEnvs = []; inJcl = false; handled = false;
+          }
+        }
+        if (handled && envToks.length) {
+          curType = 'JCL'; inJcl = true; curEnvs = [...new Set(envToks)];
+        }
+        return;
+      }
+
+      if (!curType) {
+        errors.push(`Line ${lineNo}: Add a tag first (e.g. #cobol).`);
+        return;
+      }
+      if (inJcl && !curEnvs.length) {
+        errors.push(`Line ${lineNo}: Add an environment tag (#DWLG, #DDLG, #DILG, #PROD) before JCL names.`);
+        return;
+      }
+
+      if (curType === 'FILES') {
+        const k = `FILES||${line.toLowerCase()}`;
+        if (!seen.has(k)) { seen.add(k); items.push({ type: 'FILES', env: '', name: line }); }
+        return;
+      }
+
+      const names = line.split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
+      names.forEach(nm => {
+        if (!NAME_RE.test(nm)) warnings.push(`Line ${lineNo}: "${nm}" doesn't match 1–8 chars (A-Z, 0-9, @, #, $).`);
+        if (curType === 'JCL') {
+          curEnvs.forEach(env => {
+            const k = `JCL|${env}|${nm}`;
+            if (!seen.has(k)) { seen.add(k); items.push({ type: 'JCL', env, name: nm }); }
+          });
+        } else {
+          const k = `${curType}||${nm}`;
+          if (!seen.has(k)) { seen.add(k); items.push({ type: curType, env: '', name: nm }); }
+        }
+      });
+    });
+
+    return { items, errors, warnings };
+  }
+
+  /* ================= RELEASE PICKER & RENDER ================= */
+  function visibleReleases() {
+    return state.releases.filter(r => {
+      if (isEveryone()) return true;
+      const ts = state.tasks.filter(t => norm(t.release) === norm(r.name));
+      return ts.length === 0 || ts.some(ownerMatch);
+    });
+  }
+
+  function pickDefaultRelease() {
+    if (F_rel && (F_rel === '__all' || findRelease(F_rel))) return;
+    const vis = visibleReleases();
+    const ip = [...vis].reverse().find(r => r.status === 'In Progress');
+    if (ip) { F_rel = ip.name; return; }
+    const open = [...vis].reverse().find(r => r.status !== 'Completed');
+    if (open) { F_rel = open.name; return; }
+    F_rel = vis.length ? vis[vis.length - 1].name : '__all';
+  }
+
+  function showTab(t) {
+    $('#tab-home').classList.toggle('hidden', t !== 'home');
+    $('#tab-report').classList.toggle('hidden', t !== 'report');
+    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
+    if (t === 'report') renderReportTab();
+  }
+
+  function renderAll() {
+    fillUserSelect();
+    renderSidebar();
+    renderReleaseDropdown();
+    renderMain();
+    if (!$('#tab-report').classList.contains('hidden')) renderReportTab();
+  }
+
+  function renderSidebar() {
+    const vis = visibleReleases();
+    const open = vis.filter(r => r.status !== 'Completed').reverse(); // newest first
+    const comp = vis.filter(r => r.status === 'Completed').reverse();
+    const renderItem = r => {
+      const cnt = state.tasks.filter(t => norm(t.release) === norm(r.name) && ownerMatch(t)).length;
+      const p = releaseProgress(r.name);
+      return `<button type="button" class="ritem ${norm(F_rel) === norm(r.name) ? 'on' : ''}" data-rel="${esc(r.name)}">
+        <div class="rt"><b>${esc(r.name)}</b><span class="rel-badge ${REL_BADGE.get(r.status) || 'rb-up'}">${esc(r.status)}</span></div>
+        <div class="rm">${cnt} task${cnt === 1 ? '' : 's'}</div>
+        ${barHtml(p.pct, p.total)}
+      </button>`;
+    };
+
+    const allCnt = state.tasks.filter(ownerMatch).length;
+    let h = `<button type="button" class="ritem ${F_rel === '__all' ? 'on' : ''}" data-rel="__all">
+      <div class="rt"><b>All releases</b><span>${allCnt}</span></div>
+    </button>`;
+    h += open.map(renderItem).join('');
+    if (comp.length) {
+      h += `<button type="button" class="side-group-toggle" id="btnToggleComp">
+        <span>Completed (${comp.length})</span><span>${F_completedOpen ? '▾' : '▸'}</span>
+      </button>`;
+      if (F_completedOpen) h += `<div class="side-completed-list">${comp.map(renderItem).join('')}</div>`;
+    }
+    $('#relList').innerHTML = h;
+  }
+
+  function renderReleaseDropdown() {
+    const sel = $('#fReleaseSel');
+    const vis = visibleReleases();
+    sel.innerHTML = [
+      `<option value="__all">All releases</option>`,
+      ...vis.map(r => `<option value="${esc(r.name)}">${esc(r.name)} (${esc(r.status)})</option>`),
+      `<option value="__new_rel">＋ New release</option>`
+    ].join('');
+    sel.value = F_rel || '__all';
+  }
+
+  function getFilteredTasks() {
+    const q = $('#search').value.trim().toLowerCase();
+    return state.tasks
+      .filter(ownerMatch)
+      .filter(t => F_rel === '__all' || !F_rel || norm(t.release) === norm(F_rel))
+      .filter(t => !F_status || t.status === F_status)
+      .filter(t => {
+        if (!q) return true;
+        const cnames = compsOfTask(t.id).map(c => c.name).join(' ');
+        return `${t.id} ${t.name} ${t.desc} ${t.status} ${cnames}`.toLowerCase().includes(q);
+      })
+      .sort((a, b) => natural(a.id, b.id));
+  }
+
+  function renderMain() {
+    const relObj = F_rel && F_rel !== '__all' ? findRelease(F_rel) : null;
+    const tasks = getFilteredTasks();
+
+    // Release Header
+    if (relObj) {
+      const rp = releaseProgress(relObj.name);
+      const rTasks = state.tasks.filter(t => norm(t.release) === norm(relObj.name));
+      const ip = rTasks.filter(t => t.status === 'In Progress').length;
+      const cm = rTasks.filter(t => t.status === 'Completed').length;
+      const showReopen = relObj.status === 'Completed';
+      $('#mhead').innerHTML = `
+        <div class="mhead-row">
+          <h2>${esc(relObj.name)}</h2>
+          <select id="relStatusSel" class="rel-status-sel" aria-label="Release status">
+            ${['Upcoming', 'In Progress', 'On Hold'].map(s => `<option value="${s}" ${relObj.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+            ${relObj.status === 'In Progress' ? `<option value="Completed">Completed (Done)</option>` : ''}
+            ${relObj.status === 'Completed' ? `<option value="Completed" selected disabled>Completed</option>` : ''}
+          </select>
+          <button type="button" class="btn sm" id="btnAddTask">＋ Task</button>
+          ${showReopen ? `<button type="button" class="btn ghost sm" id="btnRelReopen">↺ Reopen</button>` : ''}
+        </div>
+        <div class="mhead-sub">
+          <span>${rTasks.length} task${rTasks.length === 1 ? '' : 's'} · ${ip} in progress · ${cm} completed</span>
+          ${barHtml(rp.pct, rp.total)}
+        </div>`;
+    } else {
+      $('#mhead').innerHTML = `<div class="mhead-row"><h2>All releases</h2></div>`;
+    }
+
+    // View toggle active state
+    document.querySelectorAll('#viewSeg button').forEach(b => b.classList.toggle('on', b.dataset.view === view));
+
+    // Task list / Board / Table
+    const content = $('#content');
+    const detail = $('#detail');
+    const mbody = $('#mbody');
+    const inline = view === 'list' && window.innerWidth >= 1000;
+    mbody.className = inline ? 'mbody m-inline' : 'mbody';
+
+    if (view === 'board' && FEATURES.boardView) {
+      content.innerHTML = `<div class="board">${TASK_STATUSES.map(s => {
+        const cs = tasks.filter(t => t.status === s);
+        return `<div class="col" data-status="${esc(s)}"><h4><span>${esc(s)}</span><span class="badge ${STATUS_BADGE.get(s)}">${cs.length}</span></h4>
+          ${cs.map(t => {
+            const p = taskProgress(t);
+            return `<div class="bcard ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" draggable="true" data-card="${esc(t.id)}" data-pick="${esc(t.id)}">
+              <div class="trow"><span class="tid">#${esc(t.id)}</span><span class="tag">${esc(t.user || '—')}</span></div>
+              <div class="tdesc">${esc(t.name || t.desc || '(no name)')}</div>
+              ${barHtml(p.pct, p.total)}
+            </div>`;
+          }).join('') || `<div class="none">Drop a task here</div>`}
+        </div>`;
+      }).join('')}</div>`;
+    } else if (view === 'table' && FEATURES.tableView) {
+      const envCell = (t, env) => {
+        const cs = compsOfTask(t.id).filter(c => c.type === 'JCL' && c.env === env);
+        if (!cs.length) return `<td class="ec na">–</td>`;
+        const dn = cs.filter(c => c.done).length;
+        return `<td class="ec ${dn === cs.length ? 'on' : ''}">${dn === cs.length ? '✓' : `${dn}/${cs.length}`}</td>`;
+      };
+      content.innerHTML = `<div class="twrap"><table><thead><tr><th>TASK</th><th>NAME</th><th>OWNER</th><th>STATUS</th><th>PROGRESS</th>${ENVS.map(e => `<th class="ec">${e}</th>`).join('')}</tr></thead><tbody>
+        ${tasks.map(t => {
+          const p = taskProgress(t);
+          return `<tr class="trw ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" data-pick="${esc(t.id)}">
+            <td class="tid">#${esc(t.id)}</td>
+            <td>${esc(t.name || t.desc || '')}</td>
+            <td>${esc(t.user || '—')}</td>
+            <td><button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button></td>
+            <td>${barHtml(p.pct, p.total)}</td>
+            ${ENVS.map(e => envCell(t, e)).join('')}
+          </tr>`;
+        }).join('')}
+      </tbody></table></div>`;
+    } else {
+      content.innerHTML = tasks.length
+        ? tasks.map(t => {
+            const p = taskProgress(t);
+            return `<div class="tcard ${norm(t.id) === norm(F_sel) ? 'sel' : ''}" data-pick="${esc(t.id)}">
+              <div class="trow"><span class="tid">#${esc(t.id)}</span><button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button></div>
+              <div class="tdesc">${esc(t.name || t.desc || '(no name)')}</div>
+              ${barHtml(p.pct, p.total)}
+            </div>`;
+          }).join('')
+        : `<div class="empty"><h3>No tasks here</h3><p>Click <b>＋ Task</b> to add a task to this release.</p></div>`;
+    }
+
+    // Detail pane (Task page or Component page)
+    const selTask = F_sel ? findTask(F_sel) : null;
+    if (!selTask || (!inline && !drawerOpen)) {
+      detail.innerHTML = inline ? `<div class="dempty">Select a task to view its components and notes.</div>` : '';
+      detail.className = '';
+      $('#scrim').classList.add('hidden');
+      return;
+    }
+
+    detail.className = inline ? '' : 'detail-drawer';
+    $('#scrim').classList.toggle('hidden', inline);
+    if (F_compId && findComp(F_compId)) {
+      detail.innerHTML = renderComponentPageHtml(selTask, findComp(F_compId));
+    } else {
+      F_compId = null;
+      detail.innerHTML = renderTaskPageHtml(selTask);
+    }
+  }
+
+  /* ================= TASK PAGE ================= */
+  function renderTaskPageHtml(t) {
+    const p = taskProgress(t);
+    const rel = relOfTask(t);
+    const canTick = rel && rel.status === 'In Progress' && t.status === 'In Progress';
+    const comps = compsOfTask(t.id);
+
+    const countParts = COMP_TYPES.map(tp => {
+      const list = comps.filter(c => c.type === tp);
+      const dn = list.filter(c => c.done).length;
+      return `<span>${TYPE_LABEL[tp]} <b>${dn}/${list.length}</b></span>`;
+    }).join(' · ');
+
+    let tabBody = '';
+    if (F_taskTab === 'components') {
+      const rowHtml = c => {
+        const clashes = findClashes(c.type, c.env, c.name, t.id);
+        const topClash = clashes.find(x => x.isOpen) || clashes[0];
+        const clashMsg = clashes.map(x => clashText(x, c.name)).join('\n');
+        const clashIco = topClash
+          ? `<button type="button" class="clash-ico ${topClash.isOpen ? 'open' : 'done'}" data-clash-msg="${esc(clashMsg)}" title="${esc(clashText(topClash, c.name))}" aria-label="View clash warning">${topClash.isOpen ? '⚠' : 'ℹ'}</button>`
+          : '';
+        return `<div class="comp-row ${c.done ? 'is-ticked' : ''}">
+          <input type="checkbox" class="comp-chk" data-comp-chk="${esc(c.id)}" ${c.done ? 'checked' : ''} ${canTick ? '' : `disabled title="${esc(MSG.chkDisabled)}"`}>
+          <button type="button" class="comp-name-btn" data-open-comp="${esc(c.id)}">${esc(c.name)}</button>
+          ${clashIco}
+        </div>`;
+      };
+
+      const sections = ['COBOL', 'COPYBOOK'].map(tp => {
+        const list = comps.filter(c => c.type === tp).sort((a, b) => natural(a.name, b.name));
+        if (!list.length) return '';
+        return `<div class="comp-sec">
+          <div class="comp-sec-head"><span>${TYPE_LABEL[tp]} (${list.length})</span><button type="button" class="btn ghost sm" data-copy-names="${esc(list.map(c => c.name).join('\n'))}">Copy</button></div>
+          <div class="comp-list">${list.map(rowHtml).join('')}</div>
+        </div>`;
+      }).join('');
+
+      const jclAll = comps.filter(c => c.type === 'JCL');
+      const jclHtml = jclAll.length ? `<div class="comp-sec">
+        <div class="comp-sec-head"><span>JCL (${jclAll.length})</span></div>
+        <div class="jcl-env-grid">${ENVS.map(env => {
+          const list = jclAll.filter(c => c.env === env).sort((a, b) => natural(a.name, b.name));
+          if (!list.length) return '';
+          return `<div class="jcl-env-col">
+            <div class="jcl-env-hdr"><span class="envtag">${env}</span><button type="button" class="btn ghost sm" data-copy-names="${esc(list.map(c => c.name).join('\n'))}">Copy</button></div>
+            <div class="comp-list">${list.map(rowHtml).join('')}</div>
+          </div>`;
+        }).join('')}</div>
+      </div>` : '';
+
+      const otherSecs = ['FILES', 'COMPILE'].map(tp => {
+        const list = comps.filter(c => c.type === tp).sort((a, b) => natural(a.name, b.name));
+        if (!list.length) return '';
+        return `<div class="comp-sec">
+          <div class="comp-sec-head"><span>${TYPE_LABEL[tp]} (${list.length})</span><button type="button" class="btn ghost sm" data-copy-names="${esc(list.map(c => c.name).join('\n'))}">Copy</button></div>
+          <div class="comp-list">${list.map(rowHtml).join('')}</div>
+        </div>`;
+      }).join('');
+
+      tabBody = `
+        <div class="dact-top" style="margin-top:0;margin-bottom:8px">
+          <button type="button" class="btn sm" data-add-changes="${esc(t.id)}">＋ Add changes</button>
+        </div>
+        <div class="comp-counts">${countParts}</div>
+        ${sections}${jclHtml}${otherSecs}
+        ${!comps.length ? `<div class="none">No components yet. Click <b>＋ Add changes</b> to paste programs and JCLs under tags.</div>` : ''}`;
+    } else if (F_taskTab === 'analysis') {
+      if (!isOwnerOfTask(t)) {
+        tabBody = `<div class="notes-view none">Analysis is visible to the task owner.</div>`;
+      } else {
+        tabBody = `
+          <div class="notes-view" id="analysisView">${t.analysis ? renderRichNotesHtml(t.analysis) : '<span class="none">No analysis notes yet.</span>'}</div>
+          <textarea id="analysisEdit" class="notes-edit hidden" placeholder="Write analysis notes… Paste screenshots with Ctrl+V.">${esc(t.analysis)}</textarea>
+          <div class="dact-top">
+            <button type="button" class="btn sm" id="btnEditAnalysis">✏️ Edit analysis</button>
+            <button type="button" class="btn sm hidden" id="btnSaveAnalysis">💾 Save</button>
+            <span class="autosave-hint" id="analysisSaveHint"></span>
+          </div>`;
+      }
+    } else {
+      const withNotes = comps.filter(c => String(c.notes || '').trim());
+      if (!withNotes.length) {
+        tabBody = `<div class="none">No change notes recorded on any component yet.</div>`;
+      } else {
+        const plain = withNotes.map(c => `${c.type}${c.env ? ' – ' + c.env : ''} → ${c.name}\n${c.notes}`).join('\n\n');
+        tabBody = `
+          <div class="dact-top" style="margin-top:0;margin-bottom:10px">
+            <button type="button" class="btn ghost sm" data-copy-names="${esc(plain)}">📋 Copy all changes</button>
+          </div>
+          ${withNotes.map(c => `<div class="allch-item">
+            <div class="allch-head">${esc(c.type)}${c.env ? ` – ${esc(c.env)}` : ''} → ${esc(c.name)}</div>
+            <div class="allch-body">${renderRichNotesHtml(c.notes)}</div>
+          </div>`).join('')}`;
+      }
+    }
+
+    return `<div class="dpanel">
+      <div class="dtitle">
+        <h3><span>#${esc(t.id)}</span> ${esc(t.name || '(no name)')}</h3>
+        <button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button>
+        <button type="button" class="dclose" data-close>✕ Close</button>
+      </div>
+      <div class="dmeta">${esc(t.release)} · 👤 ${esc(t.user || 'Unassigned')} · updated ${esc(t.updated || '—')}</div>
+      ${t.desc ? `<div class="dmeta" style="color:var(--ink);margin-top:0">${esc(t.desc)}</div>` : ''}
+      <div class="dprog"><b>${p.total ? `Progress · ${p.done}/${p.total}` : 'Progress'}</b>${barHtml(p.pct, p.total)}</div>
+      <div class="dact-top">
+        <button type="button" class="btn ghost sm" data-edit-task="${esc(t.id)}">✏️ Edit task</button>
+        ${FEATURES.copyTask ? `<button type="button" class="btn ghost sm" data-copy-task="${esc(t.id)}">📄 Copy task</button>` : ''}
+        ${FEATURES.oneNoteExport && showOneNote ? `<button type="button" class="btn ghost sm" data-onenote="${esc(t.id)}" title="Copy formatted for OneNote">📓 OneNote</button>` : ''}
+      </div>
+      <div class="dtabs" role="tablist">
+        <button type="button" data-ttab="components" class="${F_taskTab === 'components' ? 'active' : ''}">Components</button>
+        <button type="button" data-ttab="analysis" class="${F_taskTab === 'analysis' ? 'active' : ''}">Analysis</button>
+        <button type="button" data-ttab="allchanges" class="${F_taskTab === 'allchanges' ? 'active' : ''}">All changes</button>
+      </div>
+      ${tabBody}
+    </div>`;
+  }
+
+  /* ================= COMPONENT PAGE ================= */
+  function renderComponentPageHtml(t, c) {
+    const rel = relOfTask(t);
+    const canTick = rel && rel.status === 'In Progress' && t.status === 'In Progress';
+    const clashes = findClashes(c.type, c.env, c.name, t.id);
+    return `<div class="dpanel">
+      <button type="button" class="comp-page-back" data-back-task>← Back to task #${esc(t.id)}</button>
+      <div class="comp-page-head">
+        <input type="checkbox" class="comp-chk" data-comp-chk="${esc(c.id)}" ${c.done ? 'checked' : ''} ${canTick ? '' : `disabled title="${esc(MSG.chkDisabled)}"`}>
+        <span class="envtag">${esc(c.type)}${c.env ? ` · ${esc(c.env)}` : ''}</span>
+        <h3>${esc(c.name)}</h3>
+      </div>
+      ${clashes.map(h => `<div class="clash-box ${h.isOpen ? 'open' : 'done'}">${esc(clashText(h, c.name))}</div>`).join('')}
+      <h4 style="margin:12px 0 6px;font-size:11.5px;text-transform:uppercase;color:var(--muted)">Change notes</h4>
+      <div class="notes-view" id="compNotesView">${c.notes ? renderRichNotesHtml(c.notes) : '<span class="none">No change notes yet.</span>'}</div>
+      <textarea id="compNotesEdit" class="notes-edit hidden" data-comp-edit="${esc(c.id)}" placeholder="Describe what changed… Paste screenshots with Ctrl+V.">${esc(c.notes)}</textarea>
+      <div class="dact-top">
+        <button type="button" class="btn sm" id="btnEditCompNotes">✏️ Edit</button>
+        <button type="button" class="btn sm hidden" id="btnSaveCompNotes">💾 Save</button>
+        <span class="autosave-hint" id="compSaveHint"></span>
+      </div>
+    </div>`;
+  }
+
+  /* ================= DIALOGS: NEW RELEASE, NEW TASK, EDIT TASK, ADD CHANGES, COPY TASK, SETTINGS ================= */
+  function openNewReleaseDialog() {
+    const ov = modal(`
+      <h3>New Release</h3>
+      <label for="nrName">Release Number *</label>
+      <input id="nrName" type="text" placeholder="e.g. Release 04" autocomplete="off">
+      <div id="nrHint" class="hint hidden"></div>
+      <label for="nrNotes">Notes (optional)</label>
+      <input id="nrNotes" type="text" placeholder="Optional release notes">
+      <label for="nrStatus">Status</label>
+      <select id="nrStatus">
+        <option value="Upcoming" selected>Upcoming</option>
+        <option value="In Progress">In Progress</option>
+        <option value="On Hold">On Hold</option>
+      </select>
+      <div class="dact">
+        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
+        <button type="button" class="btn" data-a="save">Create release</button>
+      </div>
+    `);
+    const inp = ov.querySelector('#nrName'), hint = ov.querySelector('#nrHint');
+    inp.addEventListener('input', () => {
+      const v = inp.value.trim();
+      if (!v) { hint.classList.add('hidden'); return; }
+      hint.classList.remove('hidden');
+      if (findRelease(v)) { hint.className = 'hint err'; hint.textContent = 'This release already exists.'; }
+      else { hint.className = 'hint new'; hint.textContent = `${v} does not exist – it will be created.`; }
+    });
+    const done = () => ov.remove();
+    ov.addEventListener('click', async e => {
+      if (e.target === ov || e.target.dataset.a === 'cancel') { done(); return; }
+      if (e.target.dataset.a === 'save') {
+        const name = inp.value.trim();
+        if (!name) return toast('Release name is required.', 'err');
+        if (findRelease(name)) return toast('This release already exists.', 'err');
+        const notes = ov.querySelector('#nrNotes').value.trim();
+        const status = safeRelStatus(ov.querySelector('#nrStatus').value);
+        try {
+          await commit(() => { state.releases.push({ name, status, notes, created: nowStr(), completedOn: '' }); });
+          F_rel = name; F_sel = null; F_compId = null;
+          done(); renderAll(); toast(`Release "${name}" created.`, 'ok');
+        } catch (err) { toast(err.message, 'err'); }
+      }
+    });
+    inp.focus();
+  }
+
+  function openNewTaskDialog(relName) {
+    const rel = findRelease(relName);
+    if (!rel) return alertBox('Select a release', 'Please choose a release first before adding a task.');
+    if (rel.status === 'Completed') return alertBox('Release is Completed', MSG.addCompleted);
+
+    const ov = modal(`
+      <h3>＋ Add Task</h3>
+      <p>This task will be added to <b>${esc(rel.name)}</b>.</p>
+      <label for="ntId">Task Number *</label>
+      <input id="ntId" type="text" placeholder="e.g. 3169" autocomplete="off">
+      <div id="ntHint" class="hint hidden"></div>
+      <label for="ntName">Task Name *</label>
+      <input id="ntName" type="text" placeholder="Short task title">
+      <label for="ntDesc">Description</label>
+      <textarea id="ntDesc" rows="3" placeholder="Optional details…"></textarea>
+      <label for="ntUser">Assigned To *</label>
+      <input id="ntUser" list="ntUserList" value="${esc(isEveryone() ? '' : curUser)}" placeholder="e.g. Asha">
+      <datalist id="ntUserList">${state.users.map(u => `<option value="${esc(u.name)}">`).join('')}</datalist>
+      <div class="dact">
+        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
+        <button type="button" class="btn" data-a="save">Save task</button>
+      </div>
+    `);
+    const idInp = ov.querySelector('#ntId'), hint = ov.querySelector('#ntHint');
+    idInp.addEventListener('input', () => {
+      const v = idInp.value.trim();
+      const ex = v ? findTask(v) : null;
+      hint.classList.toggle('hidden', !ex);
+      if (ex) { hint.className = 'hint err'; hint.textContent = `Task ${ex.id} already exists in ${ex.release}.`; }
+    });
+    const done = () => ov.remove();
+    ov.addEventListener('click', async e => {
+      if (e.target === ov || e.target.dataset.a === 'cancel') { done(); return; }
+      if (e.target.dataset.a === 'save') {
+        const id = idInp.value.trim();
+        const name = ov.querySelector('#ntName').value.trim();
+        const desc = ov.querySelector('#ntDesc').value.trim();
+        const user = ov.querySelector('#ntUser').value.trim();
+        if (!id || !name || !user) return toast('Task number, name, and assigned person are required.', 'err');
+        if (findTask(id)) return alertBox('Duplicate task', `Task ${id} already exists in ${findTask(id).release}.`);
+        try {
+          await commit(() => {
+            if (!findUser(user)) state.users.push({ name: user, created: nowStr() });
+            state.tasks.push({ release: rel.name, id, user, name, desc, analysis: '', remarks: '', status: 'Not Started', updated: nowStr() });
+          });
+          F_sel = id; F_compId = null; F_taskTab = 'components'; drawerOpen = true;
+          done(); renderAll(); toast(`Task #${id} created.`, 'ok');
+        } catch (err) { toast(err.message, 'err'); }
+      }
+    });
+    idInp.focus();
+  }
+
+  function openAddChangesDialog(taskId) {
+    const t = findTask(taskId);
+    if (!t) return;
+    const rel = relOfTask(t);
+    const blk = relBlockedMsg(rel, 'changes');
+    if (blk) return alertBox('Cannot add changes', blk);
+
+    const tags = ['#cobol', '#copybook', '#jcl', '#DWLG', '#DDLG', '#DILG', '#PROD', '#files', '#compile'];
+    const ov = modal(`
+      <h3>＋ Add changes — Task #${esc(t.id)}</h3>
+      <div class="tag-bar">${tags.map(tg => `<button type="button" class="tag-btn" data-ins-tag="${tg}">${tg}</button>`).join('')}</div>
+      <div class="addch-grid">
+        <div class="ghost-wrap">
+          <div class="ghost-box">
+            <pre class="ghost-mirror" id="acMirror"></pre>
+            <textarea class="ghost-input" id="acInput" spellcheck="false" placeholder="#cobol&#10;EP0KU990&#10;#jcl&#10;#DWLG&#10;EW0KU990"></textarea>
+          </div>
+          <div class="ghost-hint">Press <b>Tab</b> to accept grey suggestion · <b>Esc</b> to dismiss · <b>↑/↓</b> to cycle.</div>
+        </div>
+        <div class="preview-pane" id="acPreview"><h4>Live preview</h4><div class="none">Start typing under a tag…</div></div>
+      </div>
+      <div class="dact">
+        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
+        <button type="button" class="btn" data-a="save">Save changes</button>
+      </div>
+    `, true);
+
+    const inp = ov.querySelector('#acInput');
+    const mirror = ov.querySelector('#acMirror');
+    const prev = ov.querySelector('#acPreview');
+    let ghostList = [];
+    let ghostIdx = 0;
+
+    function getCurrentSuggestion() {
+      const pos = inp.selectionStart ?? inp.value.length;
+      const before = inp.value.slice(0, pos);
+      const after = inp.value.slice(pos);
+      const lineStart = before.lastIndexOf('\n') + 1;
+      const curLine = before.slice(lineStart);
+      if (after.length && after[0] !== '\n') return [];
+
+      // Determine active tag/env from lines above
+      const aboveParsed = parseTagInput(before.slice(0, lineStart));
+      let curType = null, curEnv = '';
+      const aboveLines = before.slice(0, lineStart).split('\n').reverse();
+      for (const rl of aboveLines) {
+        const s = rl.trim().toLowerCase();
+        if (!s.startsWith('#')) continue;
+        if (s.includes('#dwlg')) { curType = 'JCL'; curEnv = 'DWLG'; break; }
+        if (s.includes('#ddlg')) { curType = 'JCL'; curEnv = 'DDLG'; break; }
+        if (s.includes('#dilg')) { curType = 'JCL'; curEnv = 'DILG'; break; }
+        if (s.includes('#prod') || s.includes('#dplg')) { curType = 'JCL'; curEnv = 'PROD'; break; }
+        if (s.includes('#cobol')) { curType = 'COBOL'; break; }
+        if (s.includes('#copybook')) { curType = 'COPYBOOK'; break; }
+        if (s.includes('#files')) { curType = 'FILES'; break; }
+        if (s.includes('#compile')) { curType = 'COMPILE'; break; }
+      }
+      if (!curType) return [];
+
+      // Priority 1: Empty line under JCL env -> derive from previous env
+      if (curType === 'JCL' && curEnv && !curLine.trim()) {
+        const envOrderIdx = ENVS.indexOf(curEnv);
+        const existingInEnv = new Set([
+          ...compsOfTask(t.id).filter(c => c.type === 'JCL' && c.env === curEnv).map(c => c.name),
+          ...aboveParsed.items.filter(x => x.type === 'JCL' && x.env === curEnv).map(x => x.name)
+        ]);
+        const candidates = [];
+        for (let i = envOrderIdx - 1; i >= 0; i--) {
+          const prevEnv = ENVS[i];
+          const srcNames = [
+            ...aboveParsed.items.filter(x => x.type === 'JCL' && x.env === prevEnv).map(x => x.name),
+            ...compsOfTask(t.id).filter(c => c.type === 'JCL' && c.env === prevEnv).map(c => c.name)
+          ];
+          srcNames.forEach(sn => {
+            const d = deriveJclName(sn, curEnv);
+            if (d && !existingInEnv.has(d) && !candidates.includes(d)) candidates.push(d);
+          });
+          if (candidates.length) break;
+        }
+        return candidates;
+      }
+
+      // Priority 2: Prefix >= 2 chars from historical components
+      const prefix = curLine.trim().toUpperCase();
+      if (prefix.length < 2 || curType === 'FILES') return [];
+      const seen = new Set(), out = [];
+      state.components
+        .filter(c => c.type === curType && (curType !== 'JCL' || c.env === curEnv))
+        .forEach(c => {
+          const nm = c.name.toUpperCase();
+          if (nm.startsWith(prefix) && nm !== prefix && !seen.has(nm)) { seen.add(nm); out.push(nm); }
+        });
+      return out.slice(0, 8);
+    }
+
+    function updatePreviewAndGhost() {
+      const parsed = parseTagInput(inp.value);
+      const existing = compsOfTask(t.id);
+      const isDup = it => existing.some(c => c.type === it.type && c.env === it.env && norm(c.name) === norm(it.name));
+      const toAdd = parsed.items.filter(it => !isDup(it));
+      const skipped = parsed.items.filter(isDup);
+
+      let h = `<h4>Live preview (${toAdd.length} new${skipped.length ? `, ${skipped.length} duplicate skipped` : ''})</h4>`;
+      parsed.errors.forEach(e => { h += `<div class="prev-err">✖ ${esc(e)}</div>`; });
+      parsed.warnings.forEach(w => { h += `<div class="prev-warn">⚠ ${esc(w)}</div>`; });
+      COMP_TYPES.forEach(tp => {
+        const list = parsed.items.filter(x => x.type === tp);
+        if (!list.length) return;
+        h += `<div class="prev-grp"><b>${TYPE_LABEL[tp]} (${list.length})</b>`;
+        list.forEach(it => {
+          const dup = isDup(it);
+          const clashes = dup ? [] : findClashes(it.type, it.env, it.name, t.id);
+          const top = clashes.find(c => c.isOpen) || clashes[0];
+          const clashMsg = clashes.map(x => clashText(x, it.name)).join('\n');
+          h += `<div class="prev-item ${dup ? 'prev-skip' : ''}">${esc(it.env ? `${it.env}: ` : '')}${esc(it.name)} ${dup ? '<small>(exists)</small>' : top ? `<button type="button" class="clash-ico ${top.isOpen ? 'open' : 'done'}" data-clash-msg="${esc(clashMsg)}" title="${esc(clashText(top, it.name))}" aria-label="View clash warning">${top.isOpen ? '⚠' : 'ℹ'}</button>` : ''}</div>`;
+        });
+        h += `</div>`;
+      });
+      prev.innerHTML = h;
+
+      // Ghost mirror
+      ghostList = getCurrentSuggestion();
+      if (ghostIdx >= ghostList.length) ghostIdx = 0;
+      const pos = inp.selectionStart ?? inp.value.length;
+      const before = inp.value.slice(0, pos);
+      const lineStart = before.lastIndexOf('\n') + 1;
+      const typed = before.slice(lineStart).trim();
+      const sug = ghostList[ghostIdx] || '';
+      const ghostSuffix = sug ? (typed ? sug.slice(typed.length) : sug) : '';
+      mirror.innerHTML = `${esc(before)}<span class="ghost-text">${esc(ghostSuffix)}</span>${esc(inp.value.slice(pos))}`;
+    }
+
+    inp.addEventListener('input', () => { ghostIdx = 0; updatePreviewAndGhost(); });
+    inp.addEventListener('keyup', updatePreviewAndGhost);
+    inp.addEventListener('scroll', () => { mirror.scrollTop = inp.scrollTop; });
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Tab' && ghostList.length) {
+        e.preventDefault();
+        const sug = ghostList[ghostIdx];
+        const pos = inp.selectionStart ?? inp.value.length;
+        const before = inp.value.slice(0, pos);
+        const lineStart = before.lastIndexOf('\n') + 1;
+        const after = inp.value.slice(pos);
+        inp.value = before.slice(0, lineStart) + sug + '\n' + after;
+        inp.selectionStart = inp.selectionEnd = lineStart + sug.length + 1;
+        ghostIdx = 0;
+        updatePreviewAndGhost();
+      } else if (e.key === 'Escape' && ghostList.length) {
+        e.stopPropagation();
+        ghostList = [];
+        mirror.innerHTML = '';
+      } else if (e.key === 'ArrowDown' && ghostList.length > 1) {
+        e.preventDefault(); ghostIdx = (ghostIdx + 1) % ghostList.length; updatePreviewAndGhost();
+      } else if (e.key === 'ArrowUp' && ghostList.length > 1) {
+        e.preventDefault(); ghostIdx = (ghostIdx - 1 + ghostList.length) % ghostList.length; updatePreviewAndGhost();
+      }
+    });
+
+    ov.querySelectorAll('[data-ins-tag]').forEach(b => b.addEventListener('click', () => {
+      const tg = b.dataset.insTag;
+      const pos = inp.selectionStart ?? inp.value.length;
+      const pre = pos > 0 && inp.value[pos - 1] !== '\n' ? '\n' : '';
+      const ins = `${pre}${tg}\n`;
+      inp.value = inp.value.slice(0, pos) + ins + inp.value.slice(pos);
+      inp.selectionStart = inp.selectionEnd = pos + ins.length;
+      inp.focus();
+      updatePreviewAndGhost();
+    }));
+
+    const done = () => ov.remove();
+    ov.addEventListener('click', async e => {
+      if (e.target === ov || e.target.dataset.a === 'cancel') { done(); return; }
+      if (e.target.dataset.a === 'save') {
+        const parsed = parseTagInput(inp.value);
+        if (!parsed.items.length) return toast('No valid components to add.', 'err');
+        try {
+          let added = 0;
+          await commit(() => {
+            const target = findTask(t.id);
+            const tRel = relOfTask(target);
+            const block = relBlockedMsg(tRel, 'changes');
+            if (block) throw new Error(block);
+            const cur = compsOfTask(t.id);
+            parsed.items.forEach(it => {
+              if (cur.some(c => c.type === it.type && c.env === it.env && norm(c.name) === norm(it.name))) return;
+              const rec = { id: nextCompId(), taskId: t.id, type: it.type, env: it.env, name: it.name, done: false, notes: '', added: nowStr(), updated: nowStr() };
+              state.components.push(rec);
+              cur.push(rec);
+              added++;
+            });
+            target.updated = nowStr();
+          });
+          done(); renderAll(); toast(`Added ${added} component${added === 1 ? '' : 's'}.`, 'ok');
+        } catch (err) { alertBox('Could not save', err.message); }
+      }
+    });
+    inp.focus();
+  }
+
+  function openEditTaskDialog(taskId) {
+    const t = findTask(taskId);
+    if (!t) return;
+    const rel = relOfTask(t);
+    const compRO = !rel || rel.status !== 'In Progress';
+    const comps = compsOfTask(t.id);
+    const namesOf = (type, env = '') => comps.filter(c => c.type === type && c.env === env).map(c => c.name).join('\n');
+
+    const ov = modal(`
+      <h3>Edit Task #${esc(t.id)}</h3>
+      <div class="form">
+        <div><label>Task Number</label><input type="text" value="${esc(t.id)}" readonly></div>
+        <div><label>Release</label><input type="text" value="${esc(t.release)}" readonly></div>
+        <div class="full"><label for="etName">Task Name *</label><input id="etName" type="text" value="${esc(t.name)}"></div>
+        <div class="full"><label for="etDesc">Description</label><textarea id="etDesc" rows="2">${esc(t.desc)}</textarea></div>
+        <div><label for="etUser">Assigned To</label><input id="etUser" value="${esc(t.user)}"></div>
+        <div><label for="etStatus">Status</label><select id="etStatus">${TASK_STATUSES.map(s => `<option ${t.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+        <div class="full"><label for="etRemarks">Remarks</label><textarea id="etRemarks" rows="2">${esc(t.remarks)}</textarea></div>
+        <div><label for="etCOBOL">COBOL</label><textarea id="etCOBOL" ${compRO ? 'readonly' : ''}>${esc(namesOf('COBOL'))}</textarea></div>
+        <div><label for="etCOPYBOOK">Copybooks</label><textarea id="etCOPYBOOK" ${compRO ? 'readonly' : ''}>${esc(namesOf('COPYBOOK'))}</textarea></div>
+        <div class="full jclgroup">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <label style="margin:0">JCL Environments</label>
+            <button type="button" class="btn ghost sm" id="btnFillEnvs" ${compRO ? 'disabled' : ''}>Fill other environments</button>
+          </div>
+          <div class="fenv">
+            ${ENVS.map(env => `<div><span class="envtag">${env}</span><textarea id="etJCL_${env}" ${compRO ? 'readonly' : ''}>${esc(namesOf('JCL', env))}</textarea></div>`).join('')}
+          </div>
+        </div>
+        <div><label for="etFILES">Files / Datasets</label><textarea id="etFILES" ${compRO ? 'readonly' : ''}>${esc(namesOf('FILES'))}</textarea></div>
+        <div><label for="etCOMPILE">Compile</label><textarea id="etCOMPILE" ${compRO ? 'readonly' : ''}>${esc(namesOf('COMPILE'))}</textarea></div>
+      </div>
+      ${compRO ? `<div class="hint err" style="margin-top:8px">${esc(relBlockedMsg(rel, 'changes'))}</div>` : ''}
+      <div class="dact">
+        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
+        <button type="button" class="btn" data-a="save">Save changes</button>
+      </div>
+    `, true);
+
+    const fillBtn = ov.querySelector('#btnFillEnvs');
+    if (fillBtn) fillBtn.addEventListener('click', () => {
+      const srcEnv = ENVS.find(e => ov.querySelector(`#etJCL_${e}`).value.trim());
+      if (!srcEnv) return toast('Fill one JCL environment box first.', 'err');
+      const srcLines = ov.querySelector(`#etJCL_${srcEnv}`).value.split(/[\n\r]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
+      ENVS.forEach(env => {
+        if (env === srcEnv) return;
+        const box = ov.querySelector(`#etJCL_${env}`);
+        if (box.value.trim()) return;
+        box.value = srcLines.map(sn => deriveJclName(sn, env) || sn).join('\n');
+      });
+      toast(`Derived empty JCL boxes from ${srcEnv}.`, 'ok');
+    });
+
+    const done = () => ov.remove();
+    ov.addEventListener('click', async e => {
+      if (e.target === ov || e.target.dataset.a === 'cancel') { done(); return; }
+      if (e.target.dataset.a === 'save') {
+        const newName = ov.querySelector('#etName').value.trim();
+        const newDesc = ov.querySelector('#etDesc').value.trim();
+        const newUser = ov.querySelector('#etUser').value.trim();
+        const newRemarks = ov.querySelector('#etRemarks').value.trim();
+        const newStatus = ov.querySelector('#etStatus').value;
+        if (!newName || !newUser) return toast('Task name and owner are required.', 'err');
+
+        if (newStatus !== t.status) {
+          const ok = await changeTaskStatus(t.id, newStatus, true);
+          if (!ok) return;
+        }
+
+        // Sync components if editable
+        if (!compRO) {
+          const parseBox = (id, upper = true) => {
+            const seen = new Set(), out = [];
+            ov.querySelector(id).value.split(/[\n\r]+/).map(x => x.trim()).filter(Boolean).forEach(x => {
+              const v = upper ? x.toUpperCase() : x;
+              if (!seen.has(v.toLowerCase())) { seen.add(v.toLowerCase()); out.push(v); }
+            });
+            return out;
+          };
+          const desired = [
+            ...parseBox('#etCOBOL').map(n => ({ type: 'COBOL', env: '', name: n })),
+            ...parseBox('#etCOPYBOOK').map(n => ({ type: 'COPYBOOK', env: '', name: n })),
+            ...ENVS.flatMap(env => parseBox(`#etJCL_${env}`).map(n => ({ type: 'JCL', env, name: n }))),
+            ...parseBox('#etFILES', false).map(n => ({ type: 'FILES', env: '', name: n })),
+            ...parseBox('#etCOMPILE').map(n => ({ type: 'COMPILE', env: '', name: n }))
+          ];
+          const toRemove = comps.filter(c => !desired.some(d => d.type === c.type && d.env === c.env && norm(d.name) === norm(c.name)));
+          for (const rm of toRemove) {
+            if (rm.notes.trim() || rm.done) {
+              const ok = await confirmBox('Remove component?', `${rm.name} has ${rm.notes.trim() ? 'change notes' : 'a tick'}. Remove it and its notes?`, '', 'Yes', 'No', true);
+              if (!ok) return;
+            }
+          }
+          try {
+            await commit(() => {
+              const target = findTask(t.id);
+              Object.assign(target, { name: newName, desc: newDesc, user: newUser, remarks: newRemarks, updated: nowStr() });
+              if (!findUser(newUser)) state.users.push({ name: newUser, created: nowStr() });
+              const rmIds = new Set(toRemove.map(x => x.id));
+              state.components = state.components.filter(c => !rmIds.has(c.id));
+              const keep = compsOfTask(t.id);
+              desired.forEach(d => {
+                if (!keep.some(c => c.type === d.type && c.env === d.env && norm(c.name) === norm(d.name))) {
+                  state.components.push({ id: nextCompId(), taskId: t.id, type: d.type, env: d.env, name: d.name, done: false, notes: '', added: nowStr(), updated: nowStr() });
+                }
+              });
+            });
+            done(); renderAll(); toast(`Task #${t.id} updated.`, 'ok');
+          } catch (err) { alertBox('Could not save', err.message); }
+        } else {
+          try {
+            await commit(() => {
+              const target = findTask(t.id);
+              Object.assign(target, { name: newName, desc: newDesc, user: newUser, remarks: newRemarks, updated: nowStr() });
+            });
+            done(); renderAll(); toast(`Task #${t.id} updated.`, 'ok');
+          } catch (err) { alertBox('Could not save', err.message); }
+        }
+      }
+    });
+  }
+
+  /* ================= STATUS & RELEASE ACTIONS ================= */
+  async function changeTaskStatus(taskId, newStatus, skipConfirmIfOff = false) {
+    const t = findTask(taskId);
+    if (!t || t.status === newStatus) return true;
+    const rel = relOfTask(t);
+    const comps = compsOfTask(t.id);
+
+    if (newStatus === 'In Progress' && (!rel || rel.status !== 'In Progress')) {
+      await alertBox('Cannot start task', MSG.startTaskBlocked);
+      return false;
+    }
+    if (newStatus === 'Not Started' && comps.some(c => c.done)) {
+      await alertBox('Cannot set Not Started', MSG.notStartedWithTicks);
+      return false;
+    }
+    if (newStatus === 'Completed') {
+      const unticked = comps.filter(c => !c.done).length;
+      if (unticked > 0) {
+        const ok = await confirmBox('Confirm status change', `${unticked} component${unticked === 1 ? '' : 's'} are not ticked. Mark the task Completed anyway?`, '', 'Yes', 'No');
+        if (!ok) return false;
+      }
+    } else if (confirmStatus || !skipConfirmIfOff && confirmStatus) {
+      const ok = await confirmBox('Confirm status change', 'This will change the status permanently.', `Do you want to change the status of task #${t.id} to “${newStatus}”?`, 'Yes', 'No');
+      if (!ok) return false;
+    }
+
+    const prevStatus = t.status;
+    try {
+      await commit(() => {
+        const target = findTask(taskId);
+        if (target) { target.status = newStatus; target.updated = nowStr(); }
+      });
+      renderAll();
+      if (!confirmStatus) {
+        toastUndo(`Task #${t.id} → ${newStatus}`, async () => {
+          await commit(() => { const x = findTask(taskId); if (x) x.status = prevStatus; });
+          renderAll();
+        });
+      } else toast(`Task #${t.id} → ${newStatus}`, 'ok');
+      return true;
+    } catch (err) {
+      alertBox('Could not save', err.message);
+      return false;
+    }
+  }
+
+  async function markReleaseDone(relName) {
+    const rel = findRelease(relName);
+    if (!rel) return;
+    const tasks = state.tasks.filter(t => norm(t.release) === norm(relName));
+    let m = 0, k = 0;
+    tasks.forEach(t => {
+      const u = compsOfTask(t.id).filter(c => !c.done).length;
+      if (u > 0) { m += u; k++; }
+    });
+    const ok = await confirmBox('Complete release?', `${tasks.length} tasks will be marked Completed. ${m} components in ${k} tasks are not ticked; their ticks will not be changed.`, '', 'Yes', 'No');
+    if (!ok) return;
+    try {
+      await commit(() => {
+        const r = findRelease(relName);
+        if (r) { r.status = 'Completed'; r.completedOn = nowStr(); }
+        state.tasks.filter(t => norm(t.release) === norm(relName)).forEach(t => { t.status = 'Completed'; t.updated = nowStr(); });
+      });
+      renderAll(); toast(`Release "${relName}" marked Completed.`, 'ok');
+    } catch (err) { alertBox('Could not save', err.message); }
+  }
+
+  // FEATURE: copyTask
+  function openCopyTaskDialog(taskId) {
+    const src = findTask(taskId);
+    if (!src) return;
+    const targetRels = state.releases.filter(r => r.status !== 'Completed');
+    if (!targetRels.length) return alertBox('No open releases', 'Reopen or create a release before copying a task.');
+
+    const ov = modal(`
+      <h3>📄 Copy Task #${esc(src.id)}</h3>
+      <label for="cpId">New Task Number *</label>
+      <input id="cpId" type="text" placeholder="e.g. ${esc(src.id)}A">
+      <label for="cpRel">Target Release</label>
+      <select id="cpRel">${targetRels.map(r => `<option value="${esc(r.name)}" ${norm(r.name) === norm(src.release) ? 'selected' : ''}>${esc(r.name)} (${r.status})</option>`).join('')}</select>
+      <label for="cpName">New Task Name</label>
+      <input id="cpName" type="text" value="${esc(src.name)} (copy)">
+      <div id="cpWarn" class="hint err hidden">Upcoming release can only have tasks, not changes.</div>
+      <div class="copy-opts" id="cpOpts">
+        <label><input type="checkbox" data-co="desc" checked> Description</label>
+        <label><input type="checkbox" data-co="COBOL" checked> COBOL</label>
+        <label><input type="checkbox" data-co="COPYBOOK" checked> Copybook</label>
+        <label><input type="checkbox" data-co="DWLG" checked> JCL – DWLG</label>
+        <label><input type="checkbox" data-co="DDLG" checked> JCL – DDLG</label>
+        <label><input type="checkbox" data-co="DILG" checked> JCL – DILG</label>
+        <label><input type="checkbox" data-co="PROD" checked> JCL – PROD</label>
+        <label><input type="checkbox" data-co="FILES" checked> Files</label>
+        <label><input type="checkbox" data-co="COMPILE" checked> Compile</label>
+        <label><input type="checkbox" data-co="analysis" checked> Analysis</label>
+        <label><input type="checkbox" data-co="notes" checked> Change notes</label>
+        <label><input type="checkbox" data-co="imgs" checked> Screenshots</label>
+        <label><input type="checkbox" data-co="ticks"> Tick marks</label>
+      </div>
+      <div class="dact">
+        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
+        <button type="button" class="btn" data-a="save">Copy task</button>
+      </div>
+    `);
+    const relSel = ov.querySelector('#cpRel');
+    const syncOpts = () => {
+      const r = findRelease(relSel.value);
+      const dis = !r || r.status !== 'In Progress';
+      ov.querySelector('#cpWarn').classList.toggle('hidden', !dis);
+      ov.querySelectorAll('[data-co]').forEach(cb => {
+        if (!['desc', 'analysis'].includes(cb.dataset.co)) cb.disabled = dis;
+      });
+    };
+    relSel.addEventListener('change', syncOpts);
+    syncOpts();
+
+    ov.addEventListener('click', async e => {
+      if (e.target === ov || e.target.dataset.a === 'cancel') { ov.remove(); return; }
+      if (e.target.dataset.a === 'save') {
+        const newId = ov.querySelector('#cpId').value.trim();
+        const tRel = relSel.value;
+        const newName = ov.querySelector('#cpName').value.trim();
+        if (!newId) return toast('Enter a new task number.', 'err');
+        if (findTask(newId)) return alertBox('Duplicate task', `Task ${newId} already exists.`);
+        const checked = k => { const el = ov.querySelector(`[data-co="${k}"]`); return el && !el.disabled && el.checked; };
+        const copyNotes = checked('notes'), copyImgs = checked('imgs'), copyTicks = checked('ticks');
+
+        try {
+          const imgMap = new Map();
+          if (copyImgs && storageMode === 'server') {
+            const srcImgs = state.images.filter(i => norm(i.taskId) === norm(src.id) && !i.deleted);
+            for (const si of srcImgs) {
+              try {
+                const resp = await fetch(`/api/images/${encodeURIComponent(si.fileName)}`);
+                if (!resp.ok) continue;
+                const saved = await saveImagePng(newId, await resp.blob());
+                imgMap.set(si.id, { saved, where: si.where });
+              } catch {}
+            }
+          }
+          const rewriteTags = txt => txt.replace(/\[img:([A-Za-z0-9_-]+)\]/g, (m, id) => imgMap.has(id) ? `[img:${imgMap.get(id).saved.imageId}]` : m);
+
+          await commit(() => {
+            state.tasks.push({
+              release: tRel, id: newId, user: isEveryone() ? src.user : curUser,
+              name: newName || `${src.name} (copy)`,
+              desc: checked('desc') ? src.desc : '',
+              analysis: checked('analysis') ? rewriteTags(src.analysis) : '',
+              remarks: src.remarks, status: 'Not Started', updated: nowStr()
+            });
+            compsOfTask(src.id).forEach(c => {
+              const inc = c.type === 'JCL' ? checked(c.env) : checked(c.type);
+              if (!inc) return;
+              state.components.push({
+                id: nextCompId(), taskId: newId, type: c.type, env: c.env, name: c.name,
+                done: copyTicks ? c.done : false,
+                notes: copyNotes ? rewriteTags(c.notes) : '',
+                added: nowStr(), updated: nowStr()
+              });
+            });
+            imgMap.forEach(({ saved, where }) => {
+              state.images.push({ id: saved.imageId, taskId: newId, where, fileName: saved.fileName, addedBy: isEveryone() ? 'Unknown' : curUser, addedOn: nowStr(), deleted: false });
+            });
+          });
+          F_rel = tRel; F_sel = newId; F_compId = null;
+          ov.remove(); renderAll(); toast(`Copied to task #${newId}.`, 'ok');
+        } catch (err) { alertBox('Copy failed', err.message); }
+      }
+    });
+  }
+  // /FEATURE: copyTask
+
+  // FEATURE: oneNoteExport
+  async function exportOneNote(taskId) {
+    const t = findTask(taskId);
+    if (!t) return;
+    const comps = compsOfTask(t.id);
+    const lines = [`Task ${t.id} – ${t.name}`];
+    if (t.desc) lines.push(t.desc);
+    let html = `<h1>Task ${esc(t.id)} – ${esc(t.name)}</h1>${t.desc ? `<p>${esc(t.desc)}</p>` : ''}`;
+
+    const toDataUri = async id => {
+      const rec = state.images.find(x => norm(x.id) === norm(id));
+      if (!rec || storageMode !== 'server') return null;
+      try {
+        const res = await fetch(`/api/images/${encodeURIComponent(rec.fileName)}`);
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        return await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
+      } catch { return null; }
+    };
+
+    const embedHtml = async txt => {
+      let out = esc(txt || '');
+      const ids = [...new Set([...(txt || '').matchAll(IMG_TAG_RE)].map(m => m[1]))];
+      for (const id of ids) {
+        const uri = await toDataUri(id);
+        out = out.replaceAll(`[img:${esc(id)}]`, uri ? `<br><img src="${uri}" style="max-width:600px"><br>` : `[img:${esc(id)}]`);
+      }
+      return out.replace(/\n/g, '<br>');
+    };
+
+    if (isOwnerOfTask(t) && t.analysis.trim()) {
+      lines.push('', 'Analysis', t.analysis);
+      html += `<h2>Analysis</h2><p>${await embedHtml(t.analysis)}</p>`;
+    }
+    for (const c of comps) {
+      if (!c.notes.trim()) continue;
+      const head = `${c.type}${c.env ? ' – ' + c.env : ''}`;
+      lines.push('', head, `  ${c.name}`, `  ${c.notes}`);
+      html += `<h3>${esc(head)}</h3><p><b>${esc(c.name)}</b><br>${await embedHtml(c.notes)}</p>`;
+    }
+
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([lines.join('\n')], { type: 'text/plain' })
+      })]);
+      toast('Copied. Paste it into OneNote.', 'ok');
+    } catch {
+      await copyText(lines.join('\n'));
+      toast('Copied as text (with [img:…] tags). Browser blocked image clipboard.', 'warn');
+    }
+  }
+  // /FEATURE: oneNoteExport
+
+  /* ================= REPORT TAB (VIEW-AWARE: LIST / BOARD / TABLE) ================= */
+  function renderReportTab() {
+    const rSel = $('#rptRelSel'), tSel = $('#rptTaskSel');
+    const subEl = document.querySelector('#tab-report .sub');
+    const prevR = rSel.value || (F_rel && F_rel !== '__all' ? F_rel : '__open');
+    const openRels = state.releases.filter(r => r.status !== 'Completed');
+    rSel.innerHTML = [
+      `<option value="__open">All open releases</option>`,
+      ...state.releases.map(r => `<option value="${esc(r.name)}">${esc(r.name)} (${esc(r.status)})</option>`)
+    ].join('');
+    rSel.value = [...rSel.options].some(o => o.value === prevR) ? prevR : (openRels[0]?.name || '__open');
+
+    const chosenRel = rSel.value;
+    const relTasks = state.tasks.filter(t => {
+      if (chosenRel === '__open') {
+        const r = relOfTask(t);
+        return r && r.status !== 'Completed';
+      }
+      return norm(t.release) === norm(chosenRel);
+    }).sort((a, b) => natural(a.id, b.id));
+
+    const prevT = tSel.value || '__all';
+    tSel.innerHTML = [`<option value="__all">All tasks</option>`, ...relTasks.map(t => `<option value="${esc(t.id)}">#${esc(t.id)} – ${esc(t.name)}</option>`)].join('');
+    tSel.value = [...tSel.options].some(o => o.value === prevT) ? prevT : '__all';
+
+    const scopedTasks = (tSel.value === '__all' ? relTasks : relTasks.filter(t => norm(t.id) === norm(tSel.value))).filter(ownerMatch);
+    const out = $('#reportOutput');
+
+    if (view === 'board' && FEATURES.boardView) {
+      if (subEl) subEl.textContent = 'Board view report showing the tasks visible on screen grouped by status column.';
+      out.className = 'rpt-out rpt-out-full';
+      const lines = [];
+      const colsHtml = TASK_STATUSES.map(s => {
+        const cs = scopedTasks.filter(t => t.status === s);
+        lines.push(`${s} (${cs.length}):`);
+        if (cs.length) cs.forEach(t => {
+          const p = taskProgress(t);
+          lines.push(`  - #${t.id} ${t.name || t.desc || '(no name)'} | ${t.user || '—'} | ${p.total ? `${p.pct}%` : 'No components'}`);
+        });
+        else lines.push('  (none)');
+        lines.push('');
+        return `<div class="rpt-board-col">
+          <div class="rpt-board-col-head"><b>${esc(s)}</b><span>${cs.length}</span></div>
+          ${cs.length
+            ? `<ul class="rpt-board-list">${cs.map(t => {
+                const p = taskProgress(t);
+                return `<li><div><b>#${esc(t.id)}</b> ${esc(t.name || t.desc || '(no name)')}</div><div class="rpt-board-meta">${esc(t.user || '—')} · ${p.total ? `${p.pct}% (${p.done}/${p.total})` : 'No components'}</div></li>`;
+              }).join('')}</ul>`
+            : `<div class="none" style="padding:10px">No tasks</div>`}
+        </div>`;
+      }).join('');
+      out.dataset.copyAll = lines.join('\n').trim();
+      out.innerHTML = `<div class="rpt-board-grid">${colsHtml}</div>`;
+      return;
+    }
+
+    if (view === 'table' && FEATURES.tableView) {
+      if (subEl) subEl.textContent = 'Table view report showing the exact rows and JCL environment status visible on screen.';
+      out.className = 'rpt-out rpt-out-full';
+      if (!scopedTasks.length) { out.innerHTML = `<div class="none">No tasks for this selection.</div>`; out.dataset.copyAll = ''; return; }
+      const envCellTxt = (t, env) => {
+        const cs = compsOfTask(t.id).filter(c => c.type === 'JCL' && c.env === env);
+        if (!cs.length) return '–';
+        const dn = cs.filter(c => c.done).length;
+        return dn === cs.length ? '✓' : `${dn}/${cs.length}`;
+      };
+      const lines = scopedTasks.map(t => {
+        const p = taskProgress(t);
+        return `#${t.id} | ${t.name || ''} | ${t.user || '—'} | ${t.status} | ${p.total ? `${p.pct}%` : 'No components'} | ${ENVS.map(e => `${e}:${envCellTxt(t, e)}`).join(' ')}`;
+      });
+      out.dataset.copyAll = lines.join('\n');
+      out.innerHTML = `<div class="twrap"><table class="rpt-full-tbl"><thead><tr>
+        <th>TASK</th><th>NAME</th><th>OWNER</th><th>STATUS</th><th>PROGRESS</th>${ENVS.map(e => `<th class="ec">${e}</th>`).join('')}
+      </tr></thead><tbody>
+        ${scopedTasks.map(t => {
+          const p = taskProgress(t);
+          return `<tr>
+            <td class="tid">#${esc(t.id)}</td>
+            <td>${esc(t.name || t.desc || '')}</td>
+            <td>${esc(t.user || '—')}</td>
+            <td><span class="badge ${STATUS_BADGE.get(t.status)}">${esc(t.status)}</span></td>
+            <td>${p.total ? `${p.pct}% (${p.done}/${p.total})` : 'No components'}</td>
+            ${ENVS.map(e => `<td class="ec">${envCellTxt(t, e)}</td>`).join('')}
+          </tr>`;
+        }).join('')}
+      </tbody></table></div>`;
+      return;
+    }
+
+    if (subEl) subEl.textContent = 'Copy-ready list of unique component names only — no release number, no task numbers, no change notes.';
+    out.className = 'rpt-out';
+    const targetIds = new Set(scopedTasks.map(t => norm(t.id)));
+    const targetComps = state.components.filter(c => targetIds.has(norm(c.taskId)));
+
+    const groups = [
+      { key: 'COBOL', title: 'COBOL', list: targetComps.filter(c => c.type === 'COBOL') },
+      { key: 'COPYBOOK', title: 'COPYBOOK', list: targetComps.filter(c => c.type === 'COPYBOOK') },
+      ...ENVS.map(env => ({ key: `JCL_${env}`, title: `JCL – ${env}`, list: targetComps.filter(c => c.type === 'JCL' && c.env === env) })),
+      { key: 'FILES', title: 'FILES', list: targetComps.filter(c => c.type === 'FILES') },
+      { key: 'COMPILE', title: 'COMPILE', list: targetComps.filter(c => c.type === 'COMPILE') }
+    ].map(g => ({ ...g, names: [...new Set(g.list.map(c => c.name))].sort(natural) })).filter(g => g.names.length);
+
+    if (!groups.length) { out.innerHTML = `<div class="none">No components for this selection.</div>`; out.dataset.copyAll = ''; return; }
+    out.dataset.copyAll = groups.map(g => `${g.title}\n${g.names.join('\n')}`).join('\n\n');
+    out.innerHTML = groups.map(g => `<div class="rpt-group">
+      <div class="rpt-group-head"><span>${esc(g.title)}</span><button type="button" class="btn ghost sm" data-copy-names="${esc(g.names.join('\n'))}">Copy</button></div>
+      <pre class="rpt-group-body">${esc(g.names.join('\n'))}</pre>
+    </div>`).join('');
+  }
+
+  /* ================= FEATURE: globalFind ================= */
+  function renderGlobalFind() {
+    if (!FEATURES.globalFind) return;
+    const q = $('#globalFindInput').value.trim().toLowerCase();
+    const drop = $('#globalFindResults');
+    if (!q) { drop.classList.add('hidden'); return; }
+    const taskHits = state.tasks.filter(t => `${t.id} ${t.name}`.toLowerCase().includes(q)).slice(0, 12);
+    const compHits = state.components.filter(c => `${c.name} ${c.notes}`.toLowerCase().includes(q)).slice(0, 20);
+    if (!taskHits.length && !compHits.length) {
+      drop.innerHTML = `<div class="gf-empty">No matches across all releases.</div>`;
+      drop.classList.remove('hidden'); return;
+    }
+    let h = '';
+    if (taskHits.length) {
+      h += `<div class="gf-grp">Tasks</div>`;
+      h += taskHits.map(t => `<button type="button" class="gf-item" data-gf-task="${esc(t.id)}">
+        <div class="gf-top"><b>#${esc(t.id)} ${esc(t.name)}</b><span class="tag">${esc(t.release)}</span><span class="tag">${esc(t.user)}</span><span class="badge ${STATUS_BADGE.get(t.status)}">${esc(t.status)}</span></div>
+      </button>`).join('');
+    }
+    if (compHits.length) {
+      h += `<div class="gf-grp">Components</div>`;
+      h += compHits.map(c => {
+        const t = findTask(c.taskId);
+        const idx = c.notes.toLowerCase().indexOf(q);
+        const snip = idx >= 0 ? c.notes.slice(Math.max(0, idx - 25), idx + q.length + 35).replace(/\n/g, ' ') : '';
+        return `<button type="button" class="gf-item" data-gf-comp="${esc(c.id)}" data-gf-tid="${esc(c.taskId)}">
+          <div class="gf-top"><b>${esc(c.type)}${c.env ? ` · ${esc(c.env)}` : ''} ${esc(c.name)}</b>${t ? `<span class="tag">#${esc(t.id)} · ${esc(t.release)}</span>` : ''}</div>
+          ${snip ? `<div class="gf-sub">…${esc(snip)}…</div>` : ''}
+        </button>`;
+      }).join('');
+    }
+    drop.innerHTML = h;
+    drop.classList.remove('hidden');
+  }
+  /* /FEATURE: globalFind */
+
+  /* ================= SETTINGS & STATUS MENU ================= */
+  function openSettings() {
+    const ov = modal(`
+      <h3>⚙ Settings</h3>
+      <label class="opt"><input type="checkbox" id="stConfirm" ${confirmStatus ? 'checked' : ''}><span>Ask for confirmation before changing task status</span></label>
+      ${FEATURES.oneNoteExport ? `<label class="opt"><input type="checkbox" id="stOneNote" ${showOneNote ? 'checked' : ''}><span>Show OneNote export icon on task page</span></label>` : ''}
+      <div class="dact"><button type="button" class="btn" data-a="close">Done</button></div>
+    `);
+    ov.querySelector('#stConfirm').addEventListener('change', e => { confirmStatus = e.target.checked; lsSet(LS_CONFIRM, confirmStatus ? '1' : '0'); });
+    const onEl = ov.querySelector('#stOneNote');
+    if (onEl) onEl.addEventListener('change', e => { showOneNote = e.target.checked; lsSet(LS_ONENOTE, showOneNote ? '1' : '0'); renderMain(); });
+    ov.addEventListener('click', e => { if (e.target === ov || e.target.dataset.a === 'close') ov.remove(); });
+  }
+
+  function closeStatusMenu() { const m = $('#statusMenu'); if (m) m.remove(); }
+  function openStatusMenu(btn) {
+    closeStatusMenu();
+    const tid = btn.dataset.tid, t = findTask(tid);
+    if (!t) return;
+    const m = document.createElement('div');
+    m.id = 'statusMenu';
+    m.innerHTML = TASK_STATUSES.map(s => `<button type="button" data-s="${esc(s)}" class="${t.status === s ? 'cur' : ''}"><span class="sdot ${STATUS_BADGE.get(s)}"></span>${esc(s)}</button>`).join('');
+    document.body.appendChild(m);
+    const r = btn.getBoundingClientRect();
+    m.style.top = Math.min(window.innerHeight - 200, r.bottom + 4) + 'px';
+    m.style.left = Math.min(window.innerWidth - 200, r.left) + 'px';
+    m.addEventListener('click', async e => {
+      const b = e.target.closest('[data-s]');
+      if (!b) return;
+      closeStatusMenu();
+      await changeTaskStatus(tid, b.dataset.s);
+    });
+  }
+
+  /* ================= HASH ROUTING ================= */
+  function syncFromHash() {
+    const m = /^#\/task\/([^/]+)\/comp\/([^/]+)$/.exec(location.hash);
+    if (m) {
+      const t = findTask(decodeURIComponent(m[1]));
+      const c = findComp(decodeURIComponent(m[2]));
+      if (t && c) { F_rel = t.release; F_sel = t.id; F_compId = c.id; drawerOpen = true; renderAll(); }
+    } else if (F_compId) {
+      F_compId = null;
+      renderMain();
+    }
+  }
+
+  /* ================= EVENT BINDING ================= */
+  function bindEvents() {
+    $('#btnTheme').addEventListener('click', () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'));
+    $('#btnSettings').addEventListener('click', openSettings);
+    $('#btnOpen').addEventListener('click', openExistingExcel);
+    $('#btnNew').addEventListener('click', createNewExcel);
+    $('#btnReconnect').addEventListener('click', reconnectExcel);
+    $('#btnSwitch').addEventListener('click', showGate);
+    $('#btnExportHeader').addEventListener('click', () => {
+      triggerBlobDownload(new Blob([buildXlsxArray()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), currentFileName);
+      dirtyCount = 0; updateSaveChip();
+    });
+    $('#fileFallback').addEventListener('change', async e => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      try {
+        state = readWorkbookBuffer(new Uint8Array(await f.arrayBuffer()));
+        await kvSet('workbookState', state);
+        await enterApp(f.name);
+      } catch (err) {
+        if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
+        else toast(err.message, 'err');
+      }
+      e.target.value = '';
+    });
+
+    $('#tabs').addEventListener('click', e => {
+      const b = e.target.closest('[data-tab]');
+      if (b) showTab(b.dataset.tab);
+    });
+    $('#userSelect').addEventListener('change', async e => {
+      if (e.target.value === '__add') { await askWho(); renderAll(); return; }
+      curUser = e.target.value; lsSet(LS_USER, curUser); F_sel = null; F_compId = null; renderAll();
+    });
+
+    $('#btnQuickAddRel').addEventListener('click', openNewReleaseDialog);
+    $('#fReleaseSel').addEventListener('change', e => {
+      if (e.target.value === '__new_rel') { e.target.value = F_rel || '__all'; openNewReleaseDialog(); return; }
+      F_rel = e.target.value; F_sel = null; F_compId = null; drawerOpen = false; renderAll();
+    });
+    $('#search').addEventListener('input', renderMain);
+    $('#fStatusSel').addEventListener('change', e => { F_status = e.target.value; renderMain(); });
+    $('#btnRefresh').addEventListener('click', async () => {
+      try { await loadFromDisk(); renderAll(); toast('Reloaded from Excel.', 'ok'); }
+      catch (err) { toast(err.message, 'err'); }
+    });
+    document.querySelectorAll('#viewSeg button').forEach(b => b.addEventListener('click', () => {
+      view = b.dataset.view; lsSet(LS_VIEW, view); drawerOpen = false; renderMain();
+    }));
+    $('#scrim').addEventListener('click', () => { drawerOpen = false; renderMain(); });
+
+    // Report tab
+    $('#rptRelSel').addEventListener('change', renderReportTab);
+    $('#rptTaskSel').addEventListener('change', renderReportTab);
+    $('#btnRptCopyAll').addEventListener('click', async () => {
+      const txt = $('#reportOutput').dataset.copyAll || '';
+      if (!txt) return toast('Nothing to copy.', 'err');
+      toast(await copyText(txt) ? 'Report copied.' : 'Copy failed.', 'ok');
+    });
+    $('#btnRptPrint').addEventListener('click', () => {
+      $('#printArea').innerHTML = $('#reportOutput').innerHTML;
+      setTimeout(() => window.print(), 60);
+    });
+
+    // Global find
+    if (FEATURES.globalFind) {
+      $('#globalFindInput').addEventListener('input', renderGlobalFind);
+      document.addEventListener('click', e => {
+        if (!e.target.closest('#globalFindWrap')) $('#globalFindResults').classList.add('hidden');
+      });
+    }
+
+    // Main delegated click handler
+    document.addEventListener('click', async e => {
+      if (!e.target.closest('#statusMenu') && !e.target.closest('.statusbtn')) closeStatusMenu();
+
+      const clashBtn = e.target.closest('[data-clash-msg]');
+      if (clashBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        alertBox('Clash warning', clashBtn.dataset.clashMsg || 'This component is also changed in another task.');
+        return;
+      }
+
+      const img = e.target.closest('.notes-img');
+      if (img) { openLightbox(img.src, img.alt); return; }
+
+      const cpBtn = e.target.closest('[data-copy-names]');
+      if (cpBtn) {
+        toast(await copyText(cpBtn.dataset.copyNames) ? 'Copied to clipboard.' : 'Copy failed.', 'ok');
+        return;
+      }
+
+      const gfTask = e.target.closest('[data-gf-task]');
+      if (gfTask) {
+        const t = findTask(gfTask.dataset.gfTask);
+        if (t) { F_rel = t.release; F_sel = t.id; F_compId = null; drawerOpen = true; showTab('home'); renderAll(); }
+        $('#globalFindResults').classList.add('hidden'); return;
+      }
+      const gfComp = e.target.closest('[data-gf-comp]');
+      if (gfComp) {
+        const t = findTask(gfComp.dataset.gfTid);
+        if (t) { F_rel = t.release; F_sel = t.id; F_compId = gfComp.dataset.gfComp; drawerOpen = true; showTab('home'); renderAll(); }
+        $('#globalFindResults').classList.add('hidden'); return;
+      }
+
+      if (e.target.closest('#btnToggleComp')) { F_completedOpen = !F_completedOpen; renderSidebar(); return; }
+      const rl = e.target.closest('[data-rel]');
+      if (rl) { F_rel = rl.dataset.rel; F_sel = null; F_compId = null; drawerOpen = false; renderAll(); return; }
+
+      if (e.target.closest('#btnAddTask')) { openNewTaskDialog(F_rel); return; }
+      if (e.target.closest('#btnRelReopen')) {
+        await commit(() => { const r = findRelease(F_rel); if (r) r.status = 'In Progress'; });
+        renderAll(); toast('Release reopened.', 'ok'); return;
+      }
+
+      const acBtn = e.target.closest('[data-add-changes]');
+      if (acBtn) { openAddChangesDialog(acBtn.dataset.addChanges); return; }
+      const etBtn = e.target.closest('[data-edit-task]');
+      if (etBtn) { openEditTaskDialog(etBtn.dataset.editTask); return; }
+      const cpTaskBtn = e.target.closest('[data-copy-task]');
+      if (cpTaskBtn && FEATURES.copyTask) { openCopyTaskDialog(cpTaskBtn.dataset.copyTask); return; }
+      const onBtn = e.target.closest('[data-onenote]');
+      if (onBtn && FEATURES.oneNoteExport) { exportOneNote(onBtn.dataset.onenote); return; }
+
+      const sb = e.target.closest('.statusbtn');
+      if (sb) { openStatusMenu(sb); return; }
+      if (e.target.closest('[data-close]')) { drawerOpen = false; F_compId = null; renderMain(); return; }
+
+      const ttab = e.target.closest('[data-ttab]');
+      if (ttab) { F_taskTab = ttab.dataset.ttab; renderMain(); return; }
+
+      const openComp = e.target.closest('[data-open-comp]');
+      if (openComp) {
+        F_compId = openComp.dataset.openComp;
+        location.hash = `#/task/${encodeURIComponent(F_sel)}/comp/${encodeURIComponent(F_compId)}`;
+        renderMain(); return;
+      }
+      if (e.target.closest('[data-back-task]')) {
+        if (activeEditorSaveFn) { await activeEditorSaveFn(); activeEditorSaveFn = null; }
+        F_compId = null; location.hash = ''; renderMain(); return;
+      }
+
+      // Component notes edit/save
+      if (e.target.closest('#btnEditCompNotes')) {
+        const t = findTask(F_sel), rel = relOfTask(t);
+        if (rel && rel.status !== 'In Progress') { alertBox('Read-only', relBlockedMsg(rel, 'changes')); return; }
+        $('#compNotesView').classList.add('hidden');
+        const ed = $('#compNotesEdit'); ed.classList.remove('hidden'); ed.focus();
+        $('#btnEditCompNotes').classList.add('hidden');
+        $('#btnSaveCompNotes').classList.remove('hidden');
+        return;
+      }
+      if (e.target.closest('#btnSaveCompNotes')) {
+        const ed = $('#compNotesEdit'), cid = ed.dataset.compEdit;
+        if (ed.value.length > MAX_NOTE_WARN) toast('Note is approaching Excel 32,767 char limit.', 'warn');
+        await commit(() => { const c = findComp(cid); if (c) { c.notes = ed.value; c.updated = nowStr(); } });
+        activeEditorSaveFn = null; renderMain(); toast('Notes saved.', 'ok'); return;
+      }
+
+      // Analysis edit/save
+      if (e.target.closest('#btnEditAnalysis')) {
+        $('#analysisView').classList.add('hidden');
+        const ed = $('#analysisEdit'); ed.classList.remove('hidden'); ed.focus();
+        $('#btnEditAnalysis').classList.add('hidden');
+        $('#btnSaveAnalysis').classList.remove('hidden');
+        return;
+      }
+      if (e.target.closest('#btnSaveAnalysis')) {
+        const ed = $('#analysisEdit');
+        await commit(() => { const t = findTask(F_sel); if (t) { t.analysis = ed.value; t.updated = nowStr(); } });
+        renderMain(); toast('Analysis saved.', 'ok'); return;
+      }
+
+      const pk = e.target.closest('[data-pick]');
+      if (pk) { F_sel = pk.dataset.pick; F_compId = null; drawerOpen = true; renderMain(); }
+    });
+
+    // Release status change dropdown
+    document.addEventListener('change', async e => {
+      if (e.target.id === 'relStatusSel') {
+        const ns = e.target.value;
+        const curRel = findRelease(F_rel);
+        if (ns === 'Completed') {
+          await markReleaseDone(F_rel);
+          const updated = findRelease(F_rel);
+          if (updated && updated.status !== 'Completed') e.target.value = updated.status;
+          return;
+        }
+        await commit(() => { const r = findRelease(F_rel); if (r) r.status = ns; });
+        renderAll(); toast(`Release status → ${ns}`, 'ok'); return;
+      }
+      const chk = e.target.closest('[data-comp-chk]');
+      if (chk) {
+        const cid = chk.dataset.compChk, on = chk.checked;
+        try {
+          await commit(() => {
+            const c = findComp(cid);
+            if (!c) return;
+            const t = findTask(c.taskId), r = relOfTask(t);
+            if (!r || r.status !== 'In Progress' || !t || t.status !== 'In Progress') throw new Error(MSG.chkDisabled);
+            c.done = on; c.updated = nowStr();
+          });
+          renderAll();
+        } catch (err) { chk.checked = !on; alertBox('Blocked', err.message); }
+      }
+    });
+
+    // Image paste & 10s autosave in notes editors
+    document.addEventListener('paste', e => {
+      const ce = e.target.closest && e.target.closest('#compNotesEdit');
+      if (ce) {
+        const c = findComp(ce.dataset.compEdit);
+        if (c) handleImagePaste(e, ce, c.taskId, `${c.type} ${c.name}`);
+        return;
+      }
+      const ae = e.target.closest && e.target.closest('#analysisEdit');
+      if (ae && F_sel) handleImagePaste(e, ae, F_sel, 'Analysis');
+    });
+
+    document.addEventListener('input', e => {
+      const ce = e.target.closest && e.target.closest('#compNotesEdit');
+      if (ce) {
+        clearTimeout(autosaveTimer);
+        const hint = $('#compSaveHint'); if (hint) hint.textContent = 'Unsaved changes…';
+        activeEditorSaveFn = async () => {
+          const cid = ce.dataset.compEdit, val = ce.value;
+          await commit(() => { const c = findComp(cid); if (c) { c.notes = val; c.updated = nowStr(); } });
+          if ($('#compSaveHint')) $('#compSaveHint').textContent = 'Autosaved';
+        };
+        autosaveTimer = setTimeout(() => { if (activeEditorSaveFn) activeEditorSaveFn(); }, 10000);
+      }
+    });
+
+    // Board drag & drop
+    document.addEventListener('dragstart', e => {
+      const c = e.target.closest && e.target.closest('[data-card]');
+      if (c) { e.dataTransfer.setData('text/plain', c.dataset.card); c.classList.add('drag'); }
+    });
+    document.addEventListener('dragend', () => document.querySelectorAll('.drag,.over').forEach(x => x.classList.remove('drag', 'over')));
+    document.addEventListener('dragover', e => {
+      const c = e.target.closest && e.target.closest('.col');
+      if (c) { e.preventDefault(); c.classList.add('over'); }
+    });
+    document.addEventListener('drop', e => {
+      const c = e.target.closest && e.target.closest('.col');
+      if (!c) return;
+      e.preventDefault(); c.classList.remove('over');
+      const id = e.dataTransfer.getData('text/plain');
+      if (id) changeTaskStatus(id, c.dataset.status);
+    });
+
+    // Keyboard shortcuts
+    document.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && FEATURES.globalFind) {
+        e.preventDefault(); $('#globalFindInput').focus(); return;
+      }
+      if (document.querySelector('.overlay')) return;
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '');
+      if (e.key === 'Escape') {
+        closeStatusMenu();
+        if (F_compId) { F_compId = null; location.hash = ''; renderMain(); return; }
+        if (drawerOpen) { drawerOpen = false; renderMain(); }
+        if (typing) e.target.blur();
+        return;
+      }
+      if (typing || e.ctrlKey || e.metaKey || e.altKey || $('#app').classList.contains('hidden')) return;
+      if (e.key === '/') { e.preventDefault(); $('#search').focus(); return; }
+      if (e.key.toLowerCase() === 'n' && F_rel && F_rel !== '__all') { e.preventDefault(); openNewTaskDialog(F_rel); return; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const list = getFilteredTasks();
+        if (!list.length) return;
+        e.preventDefault();
+        let i = list.findIndex(t => norm(t.id) === norm(F_sel));
+        i = Math.max(0, Math.min(list.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
+        F_sel = list[i].id; F_compId = null; renderMain();
+      }
+    });
+
+    window.addEventListener('hashchange', syncFromHash);
+    setInterval(() => { if (lastSaved && !saveErr) updateSaveChip(); }, 10000);
+  }
+
+  /* ================= INIT ================= */
+  async function init() {
+    initTheme();
+    const v = lsGet(LS_VIEW);
+    if (['list', 'board', 'table'].includes(v)) view = v;
+    confirmStatus = lsGet(LS_CONFIRM) !== '0';
+    showOneNote = lsGet(LS_ONENOTE) === '1';
+
+    bindEvents();
+    serverInfo = await probeLocalServer();
+    if (serverInfo) {
+      storageMode = 'server';
+      currentFileName = serverInfo.fileName;
+      if (serverInfo.exists) {
+        try {
+          await loadFromDisk();
+          await enterApp(serverInfo.fileName);
+          return;
+        } catch (err) {
+          await showGate();
+          if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
+          else toast(err.message, 'err');
+          return;
+        }
+      }
+      await showGate();
+      return;
+    }
+    if (hasFS) {
+      storageMode = 'fs';
+      const h = await kvGet('handle');
+      if (h) {
+        try {
+          if ((await h.queryPermission({ mode: 'readwrite' })) === 'granted') {
+            handle = h; await loadFromDisk(); await enterApp(h.name); return;
+          }
+        } catch (err) {
+          await showGate();
+          if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
+          return;
+        }
+      }
+      await showGate();
+      return;
+    }
+    storageMode = 'idb';
+    await showGate();
+  }
+
+  init();
+})();
