@@ -86,7 +86,7 @@
   let F_completedOpen = false;
   let view = 'list';
   let confirmStatus = true;
-  let showOneNote = false;
+  let showTaskExport = false;
   let drawerOpen = false;
   let commitQueue = Promise.resolve();
   let autosaveTimer = null;
@@ -1413,7 +1413,7 @@
       <div class="dact-top">
         <button type="button" class="btn ghost sm" data-edit-task="${esc(t.id)}">✏️ Edit task</button>
         ${FEATURES.copyTask ? `<button type="button" class="btn ghost sm" data-copy-task="${esc(t.id)}">📄 Copy task</button>` : ''}
-        ${FEATURES.oneNoteExport && showOneNote ? `<button type="button" class="btn ghost sm" data-onenote="${esc(t.id)}" title="Copy formatted for OneNote">📓 OneNote</button>` : ''}
+        ${FEATURES.oneNoteExport && showTaskExport ? `<button type="button" class="btn ghost sm" data-export-task="${esc(t.id)}" title="Preview and export task details">📤 Export task</button>` : ''}
       </div>
       <div class="dtabs" role="tablist">
         <button type="button" data-ttab="components" class="${F_taskTab === 'components' ? 'active' : ''}">Components</button>
@@ -2044,59 +2044,234 @@
   }
   // /FEATURE: copyTask
 
-  // FEATURE: oneNoteExport
-  async function exportOneNote(taskId) {
-    const t = findTask(taskId);
-    if (!t) return;
+  function taskExportPlainNotes(text) {
+    return String(text || '').replace(/\[img:([A-Za-z0-9_-]+)\]/g, '[Screenshot $1]');
+  }
+
+  function buildTaskExport(t, selected) {
     const comps = compsOfTask(t.id);
-    const lines = [`Task ${t.id} – ${t.name}`];
-    if (t.desc) lines.push(t.desc);
-    let html = `<h1>Task ${esc(t.id)} – ${esc(t.name)}</h1>${t.desc ? `<p>${esc(t.desc)}</p>` : ''}`;
+    const progress = taskProgress(t);
+    const sections = [];
 
-    const toDataUri = async id => {
+    if (selected.details) {
+      const description = String(t.desc || '').trim();
+      const remarks = String(t.remarks || '').trim();
+      const lines = [
+        `Task #${t.id} – ${t.name || '(no name)'}`,
+        `Release: ${t.release} | Owner: ${t.user || 'Unassigned'} | Status: ${t.status}`,
+        `Progress: ${progress.total ? `${progress.done}/${progress.total} (${progress.pct}%)` : 'No components'}`,
+        ...(description ? [`Description: ${description}`] : []),
+        ...(remarks ? [`Remarks: ${remarks}`] : [])
+      ];
+      sections.push({
+        html: `<section class="task-export-section">
+          <h1>Task #${esc(t.id)} – ${esc(t.name || '(no name)')}</h1>
+          <p class="task-export-meta"><b>Release:</b> ${esc(t.release)} · <b>Owner:</b> ${esc(t.user || 'Unassigned')} · <b>Status:</b> ${esc(t.status)} · <b>Updated:</b> ${esc(t.updated || '—')}</p>
+          <p class="task-export-meta"><b>Progress:</b> ${progress.total ? `${progress.done}/${progress.total} (${progress.pct}%)` : 'No components'}</p>
+          ${description ? `<p><b>Description</b><br>${esc(description)}</p>` : ''}
+          ${remarks ? `<p><b>Remarks</b><br>${esc(remarks)}</p>` : ''}
+        </section>`,
+        text: lines.join('\n')
+      });
+    }
+
+    if (selected.components) {
+      const componentLines = comps.map(c => `${c.done ? '☑' : '☐'} ${c.type}${c.env ? ` – ${c.env}` : ''} → ${c.name}`);
+      sections.push({
+        html: `<section class="task-export-section">
+          <h2>Components</h2>
+          ${comps.length
+            ? `<ul class="task-export-components">${comps.map(c => `<li><span class="task-export-check">${c.done ? '☑' : '☐'}</span><b>${esc(c.type)}${c.env ? ` – ${esc(c.env)}` : ''}</b><span>→ ${esc(c.name)}</span></li>`).join('')}</ul>`
+            : '<p class="none">No components.</p>'}
+        </section>`,
+        text: ['Components', ...(componentLines.length ? componentLines : ['No components.'])].join('\n')
+      });
+    }
+
+    if (selected.analysis) {
+      const analysis = isOwnerOfTask(t) && String(t.analysis || '').trim();
+      sections.push({
+        html: `<section class="task-export-section"><h2>Analysis</h2>${analysis ? `<div class="task-export-rich">${renderRichNotesHtml(t.analysis)}</div>` : `<p class="none">${isOwnerOfTask(t) ? 'No analysis notes.' : 'Analysis is visible to the task owner only.'}</p>`}</section>`,
+        text: `Analysis\n${analysis ? taskExportPlainNotes(t.analysis) : (isOwnerOfTask(t) ? 'No analysis notes.' : 'Analysis is visible to the task owner only.')}`
+      });
+    }
+
+    if (selected.changes) {
+      const changed = comps.filter(c => String(c.notes || '').trim());
+      sections.push({
+        html: `<section class="task-export-section">
+          <h2>All changes</h2>
+          ${changed.length
+            ? changed.map(c => `<div class="task-export-change"><h3>${esc(c.type)}${c.env ? ` – ${esc(c.env)}` : ''} → ${esc(c.name)}</h3><div class="task-export-rich">${renderRichNotesHtml(c.notes)}</div></div>`).join('')
+            : '<p class="none">No change notes recorded.</p>'}
+        </section>`,
+        text: `All changes\n${changed.length
+          ? changed.map(c => `${c.type}${c.env ? ` – ${c.env}` : ''} → ${c.name}\n${taskExportPlainNotes(c.notes)}`).join('\n\n')
+          : 'No change notes recorded.'}`
+      });
+    }
+
+    return {
+      html: sections.map(section => section.html).join(''),
+      text: sections.map(section => section.text).join('\n\n')
+    };
+  }
+
+  async function taskExportHtmlWithImages(html) {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    const unavailable = holder.querySelector('.img-missing');
+    if (unavailable) throw new Error(unavailable.textContent || 'A screenshot is unavailable.');
+    for (const img of holder.querySelectorAll('img[data-img-id]')) {
+      const id = img.dataset.imgId;
       const rec = state.images.find(x => norm(x.id) === norm(id));
-      if (!rec || storageMode !== 'server') return null;
-      try {
-        const res = await fetch(`/api/images/${encodeURIComponent(rec.fileName)}`);
-        if (!res.ok) return null;
-        const blob = await res.blob();
-        return await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
-      } catch { return null; }
-    };
-
-    const embedHtml = async txt => {
-      let out = esc(txt || '');
-      const ids = [...new Set([...(txt || '').matchAll(IMG_TAG_RE)].map(m => m[1]))];
-      for (const id of ids) {
-        const uri = await toDataUri(id);
-        out = out.replaceAll(`[img:${esc(id)}]`, uri ? `<br><img src="${uri}" style="max-width:600px"><br>` : `[img:${esc(id)}]`);
-      }
-      return out.replace(/\n/g, '<br>');
-    };
-
-    if (isOwnerOfTask(t) && t.analysis.trim()) {
-      lines.push('', 'Analysis', t.analysis);
-      html += `<h2>Analysis</h2><p>${await embedHtml(t.analysis)}</p>`;
+      if (!rec) throw new Error(`Screenshot ${id} is not registered.`);
+      if (storageMode !== 'server') throw new Error(`Screenshot ${id} is unavailable outside server storage.`);
+      const res = await fetch(`/api/images/${encodeURIComponent(rec.fileName)}`);
+      if (!res.ok) throw new Error(`Could not load screenshot ${id} (HTTP ${res.status}).`);
+      const blob = await res.blob();
+      const dataUri = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error(`Could not encode screenshot ${id}.`));
+        reader.onerror = () => reject(reader.error || new Error(`Could not read screenshot ${id}.`));
+        reader.readAsDataURL(blob);
+      });
+      img.src = dataUri;
+      img.removeAttribute('class');
+      img.removeAttribute('data-img-id');
+      img.removeAttribute('loading');
     }
-    for (const c of comps) {
-      if (!c.notes.trim()) continue;
-      const head = `${c.type}${c.env ? ' – ' + c.env : ''}`;
-      lines.push('', head, `  ${c.name}`, `  ${c.notes}`);
-      html += `<h3>${esc(head)}</h3><p><b>${esc(c.name)}</b><br>${await embedHtml(c.notes)}</p>`;
-    }
+    return holder.innerHTML;
+  }
 
+  async function copyTaskExport(preview, destination) {
+    const selected = Object.fromEntries([...preview.querySelectorAll('[data-export-section]')].map(input => [input.dataset.exportSection, input.checked]));
+    const t = findTask(preview.dataset.taskId);
+    if (!t) throw new Error('The task is no longer available.');
+    const content = buildTaskExport(t, selected);
+    if (!content.html) return toast('Select at least one section to export.', 'warn');
+    const html = await taskExportHtmlWithImages(content.html);
     try {
       await navigator.clipboard.write([new ClipboardItem({
         'text/html': new Blob([html], { type: 'text/html' }),
-        'text/plain': new Blob([lines.join('\n')], { type: 'text/plain' })
+        'text/plain': new Blob([content.text], { type: 'text/plain' })
       })]);
-      toast('Copied. Paste it into OneNote.', 'ok');
-    } catch {
-      await copyText(lines.join('\n'));
-      toast('Copied as text (with [img:…] tags). Browser blocked image clipboard.', 'warn');
+    } catch (err) {
+      if (content.html.includes('data-img-id=')) throw new Error(`Could not copy the selected screenshots: ${err.message}`);
+      if (!await copyText(content.text)) throw new Error(`Copy failed: ${err.message}`);
     }
+    toast(destination === 'onenote' ? 'Copied. Paste it into OneNote.' : 'Task details copied.', 'ok');
   }
-  // /FEATURE: oneNoteExport
+
+  function openTaskExportPreview(taskId) {
+    const t = findTask(taskId);
+    if (!t) return;
+    const analysisAllowed = isOwnerOfTask(t);
+    const ov = modal(`<div class="task-export-preview" data-task-id="${esc(t.id)}">
+      <header class="task-export-toolbar">
+        <div><h2>Export task #${esc(t.id)}</h2><p>${esc(t.name || '(no name)')}</p></div>
+        <div class="task-export-actions">
+          <button type="button" class="btn ghost sm" data-export-copy>📋 Copy</button>
+          <button type="button" class="btn sm" data-export-pdf>Save as PDF</button>
+          <button type="button" class="btn ghost sm" data-export-onenote>📓 Export to OneNote</button>
+          <button type="button" class="btn ghost sm task-export-fullscreen" data-export-fullscreen title="Full screen" aria-label="Full screen">${FULLSCREEN_ICON}</button>
+          <button type="button" class="btn ghost sm" data-export-close>Close</button>
+        </div>
+      </header>
+      <div class="task-export-body">
+        <aside class="task-export-options">
+          <h3>Include in export</h3>
+          <label><input type="checkbox" data-export-section="details" checked><span>Task details &amp; name</span></label>
+          <label><input type="checkbox" data-export-section="components" checked><span>Components</span></label>
+          <label class="${analysisAllowed ? '' : 'disabled'}"><input type="checkbox" data-export-section="analysis" checked ${analysisAllowed ? '' : 'disabled'}><span>Analysis${analysisAllowed ? '' : ' (task owner only)'}</span></label>
+          <label><input type="checkbox" data-export-section="changes" checked><span>All changes</span></label>
+        </aside>
+        <article class="task-export-content" aria-live="polite"></article>
+      </div>
+    </div>`, true);
+    ov.classList.add('task-export-overlay');
+    const preview = ov.querySelector('.task-export-preview');
+    const contentEl = preview.querySelector('.task-export-content');
+    const fullScreenBtn = preview.querySelector('[data-export-fullscreen]');
+    const updateContent = () => {
+      const selected = Object.fromEntries([...preview.querySelectorAll('[data-export-section]')].map(input => [input.dataset.exportSection, input.checked]));
+      const content = buildTaskExport(t, selected);
+      contentEl.innerHTML = content.html || '<p class="none">Select at least one section to preview.</p>';
+    };
+    const updateFullscreenButton = () => {
+      const active = document.fullscreenElement === preview;
+      const label = active ? 'Exit full screen' : 'Full screen';
+      fullScreenBtn.setAttribute('aria-label', label);
+      fullScreenBtn.title = label;
+      fullScreenBtn.innerHTML = active ? EXIT_FULLSCREEN_ICON : FULLSCREEN_ICON;
+    };
+    const close = async () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('fullscreenchange', updateFullscreenButton);
+      if (document.fullscreenElement === preview) {
+        try { await document.exitFullscreen(); }
+        catch (err) { toast(`Could not exit full screen: ${err.message}`, 'err'); }
+      }
+      ov.remove();
+    };
+    const onKeyDown = e => {
+      if (e.key !== 'Escape') return;
+      if (document.fullscreenElement === preview) {
+        document.exitFullscreen().catch(err => toast(`Could not exit full screen: ${err.message}`, 'err'));
+      } else {
+        close();
+      }
+    };
+
+    preview.querySelectorAll('[data-export-section]').forEach(input => input.addEventListener('change', updateContent));
+    preview.addEventListener('error', e => {
+      const img = e.target;
+      if (!(img instanceof HTMLImageElement) || !img.matches('img[data-img-id]')) return;
+      const missing = document.createElement('span');
+      missing.className = 'img-missing';
+      missing.textContent = `Screenshot ${img.dataset.imgId} could not be loaded.`;
+      img.replaceWith(missing);
+    }, true);
+    preview.querySelector('[data-export-copy]').addEventListener('click', async () => {
+      try { await copyTaskExport(preview, 'copy'); }
+      catch (err) { toast(`Export copy failed: ${err.message}`, 'err'); }
+    });
+    preview.querySelector('[data-export-onenote]').addEventListener('click', async () => {
+      try { await copyTaskExport(preview, 'onenote'); }
+      catch (err) { toast(`OneNote copy failed: ${err.message}`, 'err'); }
+    });
+    preview.querySelector('[data-export-pdf]').addEventListener('click', async () => {
+      const printArea = $('#printArea');
+      printArea.innerHTML = `<div class="task-export-document">${contentEl.innerHTML}</div>`;
+      const images = [...printArea.querySelectorAll('img')];
+      images.forEach(img => { img.loading = 'eager'; });
+      try {
+        await Promise.all(images.map(img => new Promise((resolve, reject) => {
+          if (img.complete) return img.naturalWidth ? resolve() : reject(new Error(`Screenshot ${img.alt || ''} failed to load.`));
+          img.addEventListener('load', resolve, { once: true });
+          img.addEventListener('error', () => reject(new Error(`Screenshot ${img.alt || ''} failed to load.`)), { once: true });
+        })));
+        window.print();
+      } catch (err) {
+        toast(`Could not prepare PDF: ${err.message}`, 'err');
+      }
+    });
+    fullScreenBtn.addEventListener('click', async () => {
+      try {
+        if (document.fullscreenElement === preview) await document.exitFullscreen();
+        else if (typeof preview.requestFullscreen === 'function') await preview.requestFullscreen();
+        else throw new Error('Full screen is not supported by this browser.');
+      } catch (err) {
+        toast(`Could not change full screen: ${err.message}`, 'err');
+      }
+    });
+    preview.querySelector('[data-export-close]').addEventListener('click', close);
+    ov.addEventListener('click', e => { if (e.target === ov) close(); });
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('fullscreenchange', updateFullscreenButton);
+    updateContent();
+    updateFullscreenButton();
+  }
 
   /* ================= REPORT TAB (VIEW-AWARE: LIST / BOARD / TABLE) ================= */
   function renderReportTab() {
@@ -2249,12 +2424,12 @@
     const ov = modal(`
       <h3>⚙ Settings</h3>
       <label class="opt"><input type="checkbox" id="stConfirm" ${confirmStatus ? 'checked' : ''}><span>Ask for confirmation before changing task status</span></label>
-      ${FEATURES.oneNoteExport ? `<label class="opt"><input type="checkbox" id="stOneNote" ${showOneNote ? 'checked' : ''}><span>Show OneNote export icon on task page</span></label>` : ''}
+      ${FEATURES.oneNoteExport ? `<label class="opt"><input type="checkbox" id="stOneNote" ${showTaskExport ? 'checked' : ''}><span>Show task export button on task page</span></label>` : ''}
       <div class="dact"><button type="button" class="btn" data-a="close">Done</button></div>
     `);
     ov.querySelector('#stConfirm').addEventListener('change', e => { confirmStatus = e.target.checked; lsSet(LS_CONFIRM, confirmStatus ? '1' : '0'); });
     const onEl = ov.querySelector('#stOneNote');
-    if (onEl) onEl.addEventListener('change', e => { showOneNote = e.target.checked; lsSet(LS_ONENOTE, showOneNote ? '1' : '0'); renderMain(); });
+    if (onEl) onEl.addEventListener('change', e => { showTaskExport = e.target.checked; lsSet(LS_ONENOTE, showTaskExport ? '1' : '0'); renderMain(); });
     ov.addEventListener('click', e => { if (e.target === ov || e.target.dataset.a === 'close') ov.remove(); });
   }
 
@@ -2414,8 +2589,8 @@
       if (etBtn) { openEditTaskDialog(etBtn.dataset.editTask); return; }
       const cpTaskBtn = e.target.closest('[data-copy-task]');
       if (cpTaskBtn && FEATURES.copyTask) { openCopyTaskDialog(cpTaskBtn.dataset.copyTask); return; }
-      const onBtn = e.target.closest('[data-onenote]');
-      if (onBtn && FEATURES.oneNoteExport) { exportOneNote(onBtn.dataset.onenote); return; }
+      const exportTaskBtn = e.target.closest('[data-export-task]');
+      if (exportTaskBtn && FEATURES.oneNoteExport) { openTaskExportPreview(exportTaskBtn.dataset.exportTask); return; }
 
       const sb = e.target.closest('.statusbtn');
       if (sb) { openStatusMenu(sb); return; }
@@ -2615,7 +2790,7 @@
     const v = lsGet(LS_VIEW);
     if (['list', 'board', 'table'].includes(v)) view = v;
     confirmStatus = lsGet(LS_CONFIRM) !== '0';
-    showOneNote = lsGet(LS_ONENOTE) === '1';
+    showTaskExport = lsGet(LS_ONENOTE) === '1';
 
     bindEvents();
     serverInfo = await probeLocalServer();
