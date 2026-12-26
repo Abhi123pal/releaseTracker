@@ -2508,15 +2508,26 @@
 
   /* ================= REPORT TAB (VIEW-AWARE: LIST / BOARD / TABLE) ================= */
   function renderReportTab() {
-    const rSel = $('#rptRelSel'), tSel = $('#rptTaskSel');
+    const rSel = $('#rptRelSel'), aSel = $('#rptAssignedSel'), tSel = $('#rptTaskSel');
     const subEl = document.querySelector('#tab-report .sub');
     const prevR = rSel.value || (F_rel && F_rel !== '__all' ? F_rel : '__open');
+    const prevA = aSel.value || '';
     const openRels = state.releases.filter(r => r.status !== 'Completed');
     rSel.innerHTML = [
       `<option value="__open">All open releases</option>`,
       ...state.releases.map(r => `<option value="${esc(r.name)}">${esc(r.name)} (${esc(r.status)})</option>`)
     ].join('');
     rSel.value = [...rSel.options].some(o => o.value === prevR) ? prevR : (openRels[0]?.name || '__open');
+
+    const assignees = [...new Set([
+      ...state.users.map(u => u.name),
+      ...state.tasks.map(t => String(t.user || '').trim()).filter(Boolean)
+    ])].sort(natural);
+    aSel.innerHTML = [
+      '<option value="">All assignees</option>',
+      ...assignees.map(name => `<option value="${esc(name)}">${esc(name)}</option>`)
+    ].join('');
+    aSel.value = [...aSel.options].some(o => o.value === prevA) ? prevA : '';
 
     const chosenRel = rSel.value;
     const relTasks = state.tasks.filter(t => {
@@ -2526,12 +2537,15 @@
       }
       return norm(t.release) === norm(chosenRel);
     }).sort((a, b) => natural(a.id, b.id));
+    const assignedTasks = relTasks.filter(t => !aSel.value || norm(t.user) === norm(aSel.value));
 
     const prevT = tSel.value || '__all';
-    tSel.innerHTML = [`<option value="__all">All tasks</option>`, ...relTasks.map(t => `<option value="${esc(t.id)}">#${esc(t.id)} – ${esc(t.name)}</option>`)].join('');
+    tSel.innerHTML = [`<option value="__all">All tasks</option>`, ...assignedTasks.map(t => `<option value="${esc(t.id)}">#${esc(t.id)} – ${esc(t.name)}</option>`)].join('');
     tSel.value = [...tSel.options].some(o => o.value === prevT) ? prevT : '__all';
 
-    const scopedTasks = (tSel.value === '__all' ? relTasks : relTasks.filter(t => norm(t.id) === norm(tSel.value))).filter(assigneeMatch);
+    const scopedTasks = tSel.value === '__all'
+      ? assignedTasks
+      : assignedTasks.filter(t => norm(t.id) === norm(tSel.value));
     const out = $('#reportOutput');
 
     if (view === 'board' && FEATURES.boardView) {
@@ -2767,6 +2781,7 @@
 
     // Report tab
     $('#rptRelSel').addEventListener('change', renderReportTab);
+    $('#rptAssignedSel').addEventListener('change', renderReportTab);
     $('#rptTaskSel').addEventListener('change', renderReportTab);
     $('#btnRptCopyAll').addEventListener('click', async () => {
       const txt = $('#reportOutput').dataset.copyAll || '';
