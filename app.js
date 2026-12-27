@@ -23,6 +23,8 @@
 
   const ENVS = ['DWLG', 'DDLG', 'DILG', 'PROD'];
   const ENV_LETTER = { DWLG: 'W', DDLG: 'D', DILG: 'I', PROD: 'P' };
+  const LETTER_ENV = { DDLG: true, DILG: true };
+  const LETTERS = 'ABCDEFGHIJ';
   const COMP_TYPES = ['COBOL', 'COPYBOOK', 'JCL', 'TABLE', 'FILES', 'COMPILE'];
   const CLASH_TYPES = new Set(['COBOL', 'COPYBOOK', 'JCL', 'TABLE', 'FILES']);
   const TYPE_LABEL = {
@@ -43,8 +45,17 @@
   const KNOWN_SHEETS = new Set(['meta', 'releases', 'users', 'tasks', 'components', 'images', 'comments']);
   const MAX_FILE_BYTES = 15 * 1024 * 1024;
   const MAX_NOTE_WARN = 30000;
-  const NAME_RE = /^[A-Z0-9@#$]{1,8}$/;
+  const NAME_RE = /^[A-Z0-9@#$§]{1,8}$/;
   const IMG_TAG_RE = /\[img:([A-Za-z0-9_-]+)\]/g;
+  const EDIT_ICON = '<svg class="action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>';
+  const COPY_ICON = '<svg class="action-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>';
+  const EXPORT_ICON = '<svg class="action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5 5 5"/><path d="M5 14v5h14v-5"/></svg>';
+  const DELETE_ICON = '<svg class="action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-.8 13H6.8L6 7m4 4v6m4-6v6"/></svg>';
+  const CLOSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+  const ACCEPT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>';
+  const USER_ICON = '<svg class="action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 21a7 7 0 0 1 14 0"/></svg>';
+  const SUN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>';
+  const MOON_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15.5A8.5 8.5 0 0 1 8.5 3.5 8.5 8.5 0 1 0 20.5 15.5Z"/></svg>';
   const FULLSCREEN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M9 21H3v-6"></path></svg>';
   const EXIT_FULLSCREEN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3M21 8h-5V3M16 21v-5h5M8 16v5H3"></path></svg>';
 
@@ -53,6 +64,9 @@
   const LS_CONFIRM = 'releaseTracker.confirmStatus';
   const LS_ONENOTE = 'releaseTracker.oneNote';
   const LS_THEME = 'releaseTracker.theme';
+  const LS_SHOW_WARNINGS = 'releaseTracker.showWarnings';
+  const LS_SHOW_ACCEPT_WARNING_CHANGES = 'releaseTracker.showAcceptWarningChanges';
+  const LS_SHOW_SUGGESTIONS = 'releaseTracker.showSuggestions';
 
   const MSG = {
     addUpcoming: 'Upcoming release can only have tasks, not changes. Set the release to In Progress to add changes.',
@@ -65,6 +79,25 @@
   };
 
   const hasFS = typeof window.showOpenFilePicker === 'function' && typeof window.showSaveFilePicker === 'function';
+  const BUNDLED_SCREENSHOT_DATA = [];
+
+  const BUNDLED_SCREENSHOTS = new Map();
+  const bundledScreenshotBlobs = new Map();
+  function bundledScreenshotBlob(id, fileName) {
+    const stem = String(fileName || '').replace(/\.png$/i, '').toUpperCase();
+    const key = String(id || stem).toUpperCase();
+    const index = BUNDLED_SCREENSHOTS.get(key) ?? BUNDLED_SCREENSHOTS.get(stem);
+    if (index === undefined) return null;
+    if (bundledScreenshotBlobs.has(index)) return bundledScreenshotBlobs.get(index);
+    const binary = atob(BUNDLED_SCREENSHOT_DATA[index]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes], { type: 'image/png' });
+    bundledScreenshotBlobs.set(index, blob);
+    return blob;
+  }
+  const browserImageUrls = new Map();
+  const browserImageLoads = new Map();
   const $ = s => document.querySelector(s);
 
   /* ================= STATE ================= */
@@ -91,6 +124,9 @@
   let view = 'list';
   let confirmStatus = true;
   let showTaskExport = false;
+  let showWarnings = true;
+  let showAcceptWarningChanges = true;
+  let showSuggestions = true;
   let drawerOpen = false;
   let commitQueue = Promise.resolve();
   let autosaveTimer = null;
@@ -112,6 +148,15 @@
   });
   const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+  const readLocalToggle = (key, fallback) => {
+    const value = lsGet(key);
+    return value === null ? fallback : value === '1';
+  };
+  const bindLocalToggle = (input, key, onChange) => input.addEventListener('change', e => {
+    const value = e.target.checked;
+    lsSet(key, value ? '1' : '0');
+    onChange(value);
+  });
 
   const isEveryone = () => !curUser || curUser === '*';
   const findRelease = n => state.releases.find(r => norm(r.name) === norm(n));
@@ -134,10 +179,78 @@
     return '';
   }
 
-  function deriveJclName(name, targetEnv) {
+  function convertJcl(name, fromEnv, toEnv) {
     const clean = String(name || '').trim().toUpperCase();
-    if (clean.length < 3 || !ENV_LETTER[targetEnv]) return null;
-    return clean[0] + ENV_LETTER[targetEnv] + clean.slice(2);
+    if (clean.length !== 8 || !ENV_LETTER[fromEnv] || !ENV_LETTER[toEnv]) return null;
+    const c6 = clean[5];
+    const digit = /[0-9]/.test(c6) ? Number(c6) : LETTERS.indexOf(c6);
+    if (digit < 0) return null;
+    const warn = [];
+    if (clean[1] !== ENV_LETTER[fromEnv]) warn.push(`2nd letter of a ${fromEnv} name should be ${ENV_LETTER[fromEnv]}`);
+    if (LETTER_ENV[fromEnv] ? /[0-9]/.test(c6) : LETTERS.includes(c6)) {
+      warn.push(`${fromEnv} names use a ${LETTER_ENV[fromEnv] ? 'letter (A–J)' : 'digit'} in position 6`);
+    }
+    const converted = clean[0] + ENV_LETTER[toEnv] + clean.slice(2, 5)
+      + (LETTER_ENV[toEnv] ? LETTERS[digit] : String(digit)) + clean.slice(6);
+    return { name: converted, warn: warn.join('; ') };
+  }
+
+  function jclEnvironmentWarnings(name, env) {
+    const clean = String(name || '').trim().toUpperCase();
+    if (clean.length !== 8) return [];
+    const warnings = [];
+    if (ENV_LETTER[env] && clean[1] !== ENV_LETTER[env]) {
+      warnings.push(`${clean}: the 2nd letter of a ${env} name should be ${ENV_LETTER[env]}.`);
+    }
+    if (LETTER_ENV[env] && !LETTERS.includes(clean[5])) {
+      warnings.push(`${clean}: ${env} names use a letter (A–J) in position 6.`);
+    } else if (ENV_LETTER[env] && !LETTER_ENV[env] && !/[0-9]/.test(clean[5])) {
+      warnings.push(`${clean}: ${env} names use a digit in position 6.`);
+    }
+    return warnings;
+  }
+
+  function correctJclNameForEnv(name, env) {
+    const clean = String(name || '').trim().toUpperCase();
+    if (clean.length !== 8 || !ENV_LETTER[env]) return null;
+    const chars = clean.split('');
+    chars[1] = ENV_LETTER[env];
+    if (LETTER_ENV[env]) {
+      if (/^[0-9]$/.test(chars[5])) chars[5] = LETTERS[Number(chars[5])];
+      else if (!LETTERS.includes(chars[5])) return null;
+    } else if (!/^[0-9]$/.test(chars[5])) {
+      const index = LETTERS.indexOf(chars[5]);
+      if (index < 0) return null;
+      chars[5] = String(index);
+    }
+    const corrected = chars.join('');
+    return jclEnvironmentWarnings(corrected, env).length ? null : corrected;
+  }
+
+  function jclEnvironmentWarningGroups(items) {
+    const groups = new Map();
+    items.filter(item => item.type === 'JCL').forEach(item => {
+      const messages = jclEnvironmentWarnings(item.name, item.env);
+      if (!messages.length) return;
+      const key = `${item.env}|${norm(item.name)}`;
+      groups.set(key, { key, env: item.env, name: item.name, messages });
+    });
+    return [...groups.values()];
+  }
+
+  function replaceJclNameTokens(line, oldName, newName) {
+    let changed = false;
+    const value = String(line).split(/(\s+|[,;]+)/).map((part, index) => {
+      if (index % 2 || norm(part) !== norm(oldName)) return part;
+      changed = true;
+      return newName;
+    }).join('');
+    return { value, changed };
+  }
+
+  function loadJobFromTable(table) {
+    const match = /^[A-Z0-9]{2}TB\d*?(\d{2})$/.exec(String(table || '').trim().toUpperCase());
+    return match ? `EP§880${match[1]}` : null;
   }
 
   function nextCompId() {
@@ -274,7 +387,11 @@
     document.documentElement.setAttribute('data-theme', t);
     lsSet(LS_THEME, t);
     const b = $('#btnTheme');
-    if (b) b.textContent = t === 'dark' ? '☀️' : '🌙';
+    if (b) {
+      b.innerHTML = t === 'dark' ? SUN_ICON : MOON_ICON;
+      b.title = t === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+      b.setAttribute('aria-label', b.title);
+    }
   }
   function initTheme() {
     const saved = lsGet(LS_THEME);
@@ -331,12 +448,57 @@
     return ov;
   }
 
+  function renderAttributes(attributes) {
+    return Object.entries(attributes)
+      .filter(([, value]) => value !== false && value != null)
+      .map(([name, value]) => value === true ? name : `${name}="${esc(value)}"`)
+      .join(' ');
+  }
+
+  function renderButton({ className = 'btn', icon = '', text = '', attrs = {} } = {}) {
+    const attributes = renderAttributes({ type: 'button', class: className, ...attrs });
+    return `<button ${attributes}>${icon}${esc(text)}</button>`;
+  }
+
+  function renderDismissButton({ attrs = {}, title = 'Dismiss warning', ariaLabel = title } = {}) {
+    return renderButton({
+      icon: CLOSE_ICON,
+      className: 'suggestion-dismiss',
+      attrs: { ...attrs, title, 'aria-label': ariaLabel }
+    });
+  }
+
+  function renderAcceptButton({ attrs = {}, title = 'Correct this JCL name', ariaLabel = title, disabled = false } = {}) {
+    return renderButton({
+      icon: ACCEPT_ICON,
+      className: 'warning-accept',
+      attrs: { ...attrs, title, 'aria-label': ariaLabel, disabled }
+    });
+  }
+
+  function renderWarningRow(messageHtml, ...actions) {
+    return `<div class="prev-warn"><span>⚠ ${messageHtml}</span>${actions.filter(Boolean).join('')}</div>`;
+  }
+
+  function checkboxOption(id, label, checked) {
+    return `<label class="opt"><input type="checkbox" id="${esc(id)}"${checked ? ' checked' : ''}><span>${esc(label)}</span></label>`;
+  }
+
+  function formField({ id, label, value = '', type = 'text', rows = 0, placeholder = '', wrapperClass = '', list = '', autocomplete = '', readOnly = false } = {}) {
+    const wrapper = wrapperClass ? `<div class="${esc(wrapperClass)}">` : '';
+    const fieldAttrs = { id, placeholder: placeholder || null, list: list || null, autocomplete: autocomplete || null, readonly: readOnly };
+    const control = rows
+      ? `<textarea ${renderAttributes({ ...fieldAttrs, rows })}>${esc(value)}</textarea>`
+      : `<input ${renderAttributes({ ...fieldAttrs, type, value })}>`;
+    return `${wrapper}<label for="${esc(id)}">${esc(label)}</label>${control}${wrapperClass ? '</div>' : ''}`;
+  }
+
   function alertBox(title, msg) {
     return new Promise(res => {
       const ov = modal(`
         <h3>${esc(title)}</h3>
         <p>${esc(msg)}</p>
-        <div class="dact"><button type="button" class="btn" data-a="ok">OK</button></div>
+        <div class="dact">${renderButton({ text: 'OK', attrs: { 'data-a': 'ok' } })}</div>
       `);
       const done = () => { document.removeEventListener('keydown', kd); ov.remove(); res(); };
       const kd = e => { if (e.key === 'Escape' || e.key === 'Enter') done(); };
@@ -352,8 +514,8 @@
         <p>${esc(line1)}</p>
         ${line2 ? `<p class="muted-text">${esc(line2)}</p>` : ''}
         <div class="dact">
-          <button type="button" class="btn ghost" data-a="no">${esc(noLabel)}</button>
-          <button type="button" class="btn ${danger ? 'danger' : ''}" data-a="yes">${esc(okLabel)}</button>
+          ${renderButton({ className: 'btn ghost', text: noLabel, attrs: { 'data-a': 'no' } })}
+          ${renderButton({ className: `btn ${danger ? 'danger' : ''}`, text: okLabel, attrs: { 'data-a': 'yes' } })}
         </div>
       `);
       const done = v => { document.removeEventListener('keydown', kd); ov.remove(); res(v); };
@@ -421,9 +583,9 @@
       <h3>Delete task #${esc(task.id)}?</h3>
       <p>Export the task before deleting it. Deleting the task also removes its components, comments, and screenshot references.</p>
       <div class="dact">
-        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
-        <button type="button" class="btn ghost" data-a="export">📤 Export task</button>
-        <button type="button" class="btn task-delete-btn" data-a="delete">Delete task</button>
+        ${renderButton({ className: 'btn ghost', text: 'Cancel', attrs: { 'data-a': 'cancel' } })}
+        ${renderButton({ className: 'btn ghost', icon: EXPORT_ICON, text: 'Export task', attrs: { 'data-a': 'export' } })}
+        ${renderButton({ className: 'btn task-delete-btn', text: 'Delete task', attrs: { 'data-a': 'delete' } })}
       </div>
     `);
     ov.addEventListener('click', async e => {
@@ -628,6 +790,7 @@
 
   /* ================= STORAGE BACKENDS (NODE SERVER / FS / IDB) ================= */
   async function probeLocalServer() {
+    if (location.protocol === 'file:') return null;
     try {
       const res = await fetch('/api/health', { cache: 'no-store' });
       if (!res.ok) return null;
@@ -756,7 +919,14 @@
   /* ================= SCREENSHOTS (VIA NODE SERVER) ================= */
   async function saveImagePng(taskId, blob) {
     if (storageMode !== 'server') {
-      throw new Error('Screenshots require running the local Node server (`node server.js`).');
+      const startNum = nextImageNumForTask(taskId);
+      const safeTaskId = String(taskId).replace(/[^A-Za-z0-9_-]/g, '');
+      const suffix = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '') : `${Date.now()}${Math.random().toString(36).slice(2)}`;
+      const imageId = `T${safeTaskId}-${String(startNum).padStart(4, '0')}-${suffix}`;
+      const fileName = `${imageId}.png`;
+      await kvSet(`screenshot:${imageId}`, blob);
+      if (!(await kvGet(`screenshot:${imageId}`))) throw new Error('Could not store screenshot in this browser. Check available browser storage.');
+      return { imageId, fileName };
     }
     const startNum = nextImageNumForTask(taskId);
     const res = await fetch('/api/images', {
@@ -839,15 +1009,43 @@
     }
   }
 
+  async function browserImageUrl(id, fileName) {
+    if (browserImageUrls.has(id)) return browserImageUrls.get(id);
+    if (!browserImageLoads.has(id)) {
+      browserImageLoads.set(id, (async () => {
+        const blob = (await kvGet(`screenshot:${id}`)) || bundledScreenshotBlob(id, fileName);
+        if (!blob) return null;
+        const url = URL.createObjectURL(blob);
+        browserImageUrls.set(id, url);
+        return url;
+      })());
+    }
+    try { return await browserImageLoads.get(id); }
+    finally { browserImageLoads.delete(id); }
+  }
+
   function renderRichNotesHtml(text) {
     const safe = esc(text || '');
     return safe.replace(/\[img:([A-Za-z0-9_-]+)\]/g, (_, id) => {
       const rec = state.images.find(x => norm(x.id) === norm(id));
       const fileName = rec ? rec.fileName : `${id}.png`;
-      if (storageMode !== 'server') {
-        return `<span class="img-missing">Image ${esc(id)} (run node server.js to view)</span>`;
+      if (storageMode === 'server') {
+        return `<img class="notes-img" data-img-id="${esc(id)}" src="/api/images/${encodeURIComponent(fileName)}" alt="Screenshot ${esc(id)}" loading="lazy">`;
       }
-      return `<img class="notes-img" data-img-id="${esc(id)}" src="/api/images/${encodeURIComponent(fileName)}" alt="Screenshot ${esc(id)}" loading="lazy">`;
+      const src = browserImageUrls.get(id) || 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+      if (!browserImageUrls.has(id)) browserImageUrl(id, fileName).then(url => {
+        document.querySelectorAll('img[data-img-id]').forEach(img => {
+          if (img.dataset.imgId !== id) return;
+          if (url) img.src = url;
+          else {
+            const missing = document.createElement('span');
+            missing.className = 'img-missing';
+            missing.textContent = `Image ${id} is not stored in this browser`;
+            img.replaceWith(missing);
+          }
+        });
+      });
+      return `<img class="notes-img" data-img-id="${esc(id)}" src="${src}" alt="Screenshot ${esc(id)}" loading="lazy">`;
     });
   }
 
@@ -862,7 +1060,7 @@
         <button type="button" class="btn ghost sm" data-lightbox-zoom-reset title="Fit to screen">Fit</button>
         <span class="grow"></span>
         <button type="button" class="btn ghost sm lightbox-fullscreen" data-lightbox-fullscreen aria-label="Full screen" title="Full screen"></button>
-        <button type="button" class="btn ghost sm" data-a="close">Close</button>
+        ${renderButton({ className: 'btn ghost sm', text: 'Close', attrs: { 'data-a': 'close' } })}
       </div>
     </div>`, true, fullscreenPanel || document.body);
     ov.classList.add('overlay-lightbox');
@@ -978,7 +1176,7 @@
       card.classList.remove('hidden');
       card.textContent = serverInfo
         ? 'Changes are saved to the Excel file you choose. The local server remains available for screenshot storage.'
-        : 'Changes are saved to the Excel file you choose. Screenshot storage requires the optional local Node server.';
+        : 'Changes are saved to the Excel file you choose. Screenshots are stored locally in this browser.';
     } else {
       btnRec.classList.add('hidden');
       $('#gateBadge').textContent = 'Browser Mode (Export .xlsx)';
@@ -988,7 +1186,7 @@
       card.classList.remove('hidden');
       card.textContent = serverInfo
         ? 'This browser cannot save directly to a chosen file. Use Export .xlsx to download your changes; the local server remains available for screenshot storage.'
-        : 'This browser cannot save directly to a chosen file. Use Export .xlsx to download your changes. Screenshot storage requires the optional local Node server.';
+        : 'This browser cannot save directly to a chosen file. Use Export .xlsx to download your changes. Screenshots are stored locally in this browser.';
     }
   }
 
@@ -1014,6 +1212,18 @@
 
   async function createNewExcel() {
     try {
+      if (storageMode === 'server') {
+        if (serverInfo.exists) {
+          const ok = await confirmBox('Replace existing workbook?', `${serverInfo.fileName} already exists. Creating a new Schema 2 workbook will overwrite it.`, 'Only continue if you want to start fresh.', 'Create new', 'Cancel', true);
+          if (!ok) return;
+        }
+        state = emptyState();
+        extraSheets = new Map();
+        await saveToDisk();
+        serverInfo.exists = true;
+        await enterApp(serverInfo.fileName);
+        return;
+      }
       if (hasFS) {
         const h = await window.showSaveFilePicker({
           suggestedName: 'Release_Tracker.xlsx',
@@ -1026,18 +1236,6 @@
         extraSheets = new Map();
         await saveToDisk();
         await enterApp(h.name);
-        return;
-      }
-      if (storageMode === 'server') {
-        if (serverInfo.exists) {
-          const ok = await confirmBox('Replace existing workbook?', `${serverInfo.fileName} already exists. Creating a new Schema 2 workbook will overwrite it.`, 'Only continue if you want to start fresh.', 'Create new', 'Cancel', true);
-          if (!ok) return;
-        }
-        state = emptyState();
-        extraSheets = new Map();
-        await saveToDisk();
-        serverInfo.exists = true;
-        await enterApp(serverInfo.fileName);
         return;
       }
       state = emptyState();
@@ -1053,6 +1251,11 @@
 
   async function openExistingExcel() {
     try {
+      if (storageMode === 'server') {
+        await loadFromDisk();
+        await enterApp(serverInfo.fileName);
+        return;
+      }
       if (hasFS) {
         const [h] = await window.showOpenFilePicker({
           types: [{ description: 'Excel', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }]
@@ -1075,11 +1278,6 @@
           if (err.code === 'SCHEMA_MISMATCH') showSchemaWarning(err.message);
           else toast(err.message, 'err');
         }
-        return;
-      }
-      if (storageMode === 'server') {
-        await loadFromDisk();
-        await enterApp(serverInfo.fileName);
         return;
       }
       $('#fileFallback').click();
@@ -1125,11 +1323,11 @@
       const ov = modal(`
         <h3>Who is using this?</h3>
         <p>Select the person using this site. Their name will be shown on comments.</p>
-        <div class="dlg-row">${state.users.map(u => `<button type="button" class="btn ghost sm" data-pick-u="${esc(u.name)}">👤 ${esc(u.name)}</button>`).join('')}</div>
+        <div class="dlg-row">${state.users.map(u => renderButton({ className: 'btn ghost sm', icon: USER_ICON, text: u.name, attrs: { 'data-pick-u': u.name } })).join('')}</div>
         <label for="whoNew">Or enter a new name</label>
         <input id="whoNew" type="text" placeholder="e.g. Asha">
         <div class="dact">
-          <button type="button" class="btn" data-a="add">Continue</button>
+          ${renderButton({ text: 'Continue', attrs: { 'data-a': 'add' } })}
         </div>
       `);
       const done = async v => {
@@ -1239,6 +1437,9 @@
             if (!curType) {
               errors.push(`Line ${lineNo}: Add a component tag before #new.`);
               curEnvs = []; inJcl = false; curIsNew = false; handled = false;
+            } else if (curType === 'COMPILE') {
+              warnings.push(`Line ${lineNo}: New programs are compiled automatically. Do not add #new under #compile.`);
+              curIsNew = false;
             } else curIsNew = true;
           } else if (t === '#dwlg') { envToks.push('DWLG'); curIsNew = false; }
           else if (t === '#ddlg') { envToks.push('DDLG'); curIsNew = false; }
@@ -1270,13 +1471,19 @@
         return;
       }
 
-      const names = line.split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
+      const loadJob = curType === 'JCL' ? /^(\S+)\s+-\s+(.+)$/i.exec(line) : null;
+      const nmTable = loadJob && /^[A-Z0-9]{2}TB\d*?\d{2}$/i.test(loadJob[2].trim())
+        ? loadJob[2].trim().toUpperCase() : '';
+      const names = loadJob
+        ? [loadJob[1].trim().toUpperCase()]
+        : line.split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
       names.forEach(nm => {
-        if (!NAME_RE.test(nm)) warnings.push(`Line ${lineNo}: "${nm}" doesn't match 1–8 chars (A-Z, 0-9, @, #, $).`);
+        if (!NAME_RE.test(nm)) warnings.push(`Line ${lineNo}: "${nm}" doesn't match 1–8 chars (A-Z, 0-9, @, #, $, §).`);
         if (curType === 'JCL') {
           curEnvs.forEach(env => {
+            warnings.push(...jclEnvironmentWarnings(nm, env));
             const k = `JCL|${env}|${nm}`;
-            if (!seen.has(k)) { seen.add(k); items.push({ type: 'JCL', env, name: nm, isNew: curIsNew }); }
+            if (!seen.has(k)) { seen.add(k); items.push({ type: 'JCL', env, name: nm, isNew: curIsNew, loadJobTable: nmTable }); }
           });
         } else {
           const k = `${curType}||${nm}`;
@@ -1596,6 +1803,8 @@
     const p = taskProgress(t);
     const rel = relOfTask(t);
     const canTick = rel && rel.status === 'In Progress' && t.status === 'In Progress';
+    const componentBlock = rel ? relBlockedMsg(rel, 'changes') : 'Task release could not be found.';
+    const canEditComponents = !componentBlock;
     const comps = compsOfTask(t.id);
 
     const countParts = COMP_TYPES.map(tp => {
@@ -1618,6 +1827,11 @@
           <button type="button" class="comp-name-btn" data-open-comp="${esc(c.id)}">${esc(c.name)}</button>
           ${c.isNew ? '<span class="tag new-tag">NEW</span>' : ''}
           ${clashIco}
+          <button type="button" class="comp-delete-btn" data-delete-component="${esc(c.id)}"
+            title="${canEditComponents ? 'Delete component' : esc(componentBlock)}"
+            aria-label="Delete ${esc(c.name)}" ${canEditComponents ? '' : 'disabled'}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-.8 13H6.8L6 7m4 4v6m4-6v6"/></svg>
+          </button>
         </div>`;
       };
 
@@ -1625,7 +1839,7 @@
         const list = comps.filter(c => c.type === tp).sort((a, b) => natural(a.name, b.name));
         if (!list.length) return '';
         return `<div class="comp-sec">
-          <div class="comp-sec-head"><span>${TYPE_LABEL[tp]} (${list.length})</span><button type="button" class="btn ghost sm" data-copy-names="${esc(list.map(c => c.name).join('\n'))}">Copy</button></div>
+          <div class="comp-sec-head"><span>${TYPE_LABEL[tp]} (${list.length})</span>${renderButton({ className: 'btn ghost sm', text: 'Copy', attrs: { 'data-copy-names': list.map(c => c.name).join('\n') } })}</div>
           <div class="comp-list">${list.map(rowHtml).join('')}</div>
         </div>`;
       }).join('');
@@ -1637,7 +1851,7 @@
           const list = jclAll.filter(c => c.env === env).sort((a, b) => natural(a.name, b.name));
           if (!list.length) return '';
           return `<div class="jcl-env-col">
-            <div class="jcl-env-hdr"><span class="envtag">${env}</span><button type="button" class="btn ghost sm" data-copy-names="${esc(list.map(c => c.name).join('\n'))}">Copy</button></div>
+            <div class="jcl-env-hdr"><span class="envtag">${env}</span>${renderButton({ className: 'btn ghost sm', text: 'Copy', attrs: { 'data-copy-names': list.map(c => c.name).join('\n') } })}</div>
             <div class="comp-list">${list.map(rowHtml).join('')}</div>
           </div>`;
         }).join('')}</div>
@@ -1647,13 +1861,13 @@
         const list = comps.filter(c => c.type === tp).sort((a, b) => natural(a.name, b.name));
         if (!list.length) return '';
         return `<div class="comp-sec">
-          <div class="comp-sec-head"><span>${TYPE_LABEL[tp]} (${list.length})</span><button type="button" class="btn ghost sm" data-copy-names="${esc(list.map(c => c.name).join('\n'))}">Copy</button></div>
+          <div class="comp-sec-head"><span>${TYPE_LABEL[tp]} (${list.length})</span>${renderButton({ className: 'btn ghost sm', text: 'Copy', attrs: { 'data-copy-names': list.map(c => c.name).join('\n') } })}</div>
           <div class="comp-list">${list.map(rowHtml).join('')}</div>
         </div>`;
       }).join('');
 
       tabBody = `
-        <div class="dact-top" style="margin-top:0;margin-bottom:8px">
+        <div class="dact-top component-actions">
           <button type="button" class="btn sm" data-add-changes="${esc(t.id)}">＋ Add changes</button>
         </div>
         <div class="comp-counts">${countParts}</div>
@@ -1669,7 +1883,7 @@
           <div class="notes-view" id="analysisView">${t.analysis ? renderRichNotesHtml(t.analysis) : '<span class="none">No analysis notes yet.</span>'}</div>
           <textarea id="analysisEdit" class="notes-edit hidden" placeholder="Write analysis notes… Paste screenshots with Ctrl+V.">${esc(t.analysis)}</textarea>
           <div class="dact-top">
-            <button type="button" class="btn sm" id="btnEditAnalysis">✏️ Edit analysis</button>
+            ${renderButton({ className: 'btn sm', icon: EDIT_ICON, text: 'Edit analysis', attrs: { id: 'btnEditAnalysis' } })}
             <button type="button" class="btn sm hidden" id="btnSaveAnalysis">💾 Save</button>
             <span class="autosave-hint" id="analysisSaveHint"></span>
           </div>`;
@@ -1681,13 +1895,13 @@
       } else {
         const plain = withNotes.map(c => `${componentExportTitle(c)} → ${c.name}\n${c.notes}`).join('\n\n');
         tabBody = `
-          <div class="dact-top" style="margin-top:0;margin-bottom:10px">
-            <button type="button" class="btn ghost sm" data-copy-names="${esc(plain)}">📋 Copy all changes</button>
+          <div class="dact-top all-changes-actions">
+            ${renderButton({ className: 'btn ghost sm', icon: COPY_ICON, text: 'Copy all changes', attrs: { 'data-copy-names': plain } })}
           </div>
           ${withNotes.map(c => `<div class="allch-item">
             <div class="allch-head">
               <span>${esc(componentExportTitle(c))} → ${esc(c.name)}</span>
-              <button type="button" class="comp-note-edit" data-edit-notes-comp="${esc(c.id)}" title="Edit change notes" aria-label="Edit change notes for ${esc(c.name)}">✏️</button>
+              ${renderButton({ className: 'comp-note-edit', icon: EDIT_ICON, attrs: { 'data-edit-notes-comp': c.id, title: 'Edit change notes', 'aria-label': `Edit change notes for ${c.name}` } })}
             </div>
             <div class="allch-body">${renderRichNotesHtml(c.notes)}</div>
           </div>`).join('')}`;
@@ -1700,14 +1914,14 @@
         <button type="button" class="badge statusbtn ${STATUS_BADGE.get(t.status)}" data-tid="${esc(t.id)}">${esc(t.status)} ▾</button>
         <button type="button" class="dclose" data-close>✕ Close</button>
       </div>
-      <div class="dmeta">${esc(t.release)} · 👤 ${esc(t.user || 'Unassigned')} · updated ${esc(t.updated || '—')}</div>
-      ${t.desc ? `<div class="dmeta" style="color:var(--ink);margin-top:0">${esc(t.desc)}</div>` : ''}
+      <div class="dmeta">${esc(t.release)} · ${USER_ICON}${esc(t.user || 'Unassigned')} · updated ${esc(t.updated || '—')}</div>
+      ${t.desc ? `<div class="dmeta task-description">${esc(t.desc)}</div>` : ''}
       <div class="dprog"><b>${p.total ? `Progress · ${p.done}/${p.total}` : 'Progress'}</b>${barHtml(p.pct, p.total)}</div>
       <div class="dact-top">
-        <button type="button" class="btn ghost sm" data-edit-task="${esc(t.id)}">✏️ Edit task</button>
-        ${FEATURES.copyTask ? `<button type="button" class="btn ghost sm" data-copy-task="${esc(t.id)}">📄 Copy task</button>` : ''}
-        ${FEATURES.oneNoteExport && showTaskExport ? `<button type="button" class="btn ghost sm" data-export-task="${esc(t.id)}" title="Preview and export task details">📤 Export task</button>` : ''}
-        <button type="button" class="btn task-delete-btn sm" data-delete-task="${esc(t.id)}">🗑 Delete task</button>
+        ${renderButton({ className: 'btn ghost sm', icon: EDIT_ICON, text: 'Edit task', attrs: { 'data-edit-task': t.id } })}
+        ${FEATURES.copyTask ? renderButton({ className: 'btn ghost sm', icon: COPY_ICON, text: 'Copy task', attrs: { 'data-copy-task': t.id } }) : ''}
+        ${FEATURES.oneNoteExport && showTaskExport ? renderButton({ className: 'btn ghost sm', icon: EXPORT_ICON, text: 'Export task', attrs: { 'data-export-task': t.id, title: 'Preview and export task details' } }) : ''}
+        ${renderButton({ className: 'btn task-delete-btn sm', icon: DELETE_ICON, text: 'Delete task', attrs: { 'data-delete-task': t.id } })}
       </div>
       <div class="dtabs" role="tablist">
         <button type="button" data-ttab="components" class="${F_taskTab === 'components' ? 'active' : ''}">Components</button>
@@ -1736,7 +1950,7 @@
       ${clashes.map(h => `<div class="clash-box ${h.isOpen ? 'open' : 'done'}">${esc(clashText(h, c.name))}</div>`).join('')}
       <div class="comp-notes-header">
         <h4>Change notes</h4>
-        <button type="button" class="comp-note-edit ${editingNotes ? 'hidden' : ''}" id="btnEditCompNotes" title="Edit change notes" aria-label="Edit change notes">✏️</button>
+        ${renderButton({ className: `comp-note-edit ${editingNotes ? 'hidden' : ''}`, icon: EDIT_ICON, attrs: { id: 'btnEditCompNotes', title: 'Edit change notes', 'aria-label': 'Edit change notes' } })}
       </div>
       <div class="notes-view ${editingNotes ? 'hidden' : ''}" id="compNotesView">${c.notes ? renderRichNotesHtml(c.notes) : '<span class="none">No change notes yet.</span>'}</div>
       <textarea id="compNotesEdit" class="notes-edit ${editingNotes ? '' : 'hidden'}" data-comp-edit="${esc(c.id)}" placeholder="Describe what changed… Paste screenshots with Ctrl+V.">${esc(c.notes)}</textarea>
@@ -1763,8 +1977,8 @@
         <option value="On Hold">On Hold</option>
       </select>
       <div class="dact">
-        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
-        <button type="button" class="btn" data-a="save">Create release</button>
+        ${renderButton({ className: 'btn ghost', text: 'Cancel', attrs: { 'data-a': 'cancel' } })}
+        ${renderButton({ text: 'Create release', attrs: { 'data-a': 'save' } })}
       </div>
     `);
     const inp = ov.querySelector('#nrName'), hint = ov.querySelector('#nrHint');
@@ -1802,19 +2016,15 @@
     const ov = modal(`
       <h3>＋ Add Task</h3>
       <p>This task will be added to <b>${esc(rel.name)}</b>.</p>
-      <label for="ntId">Task Number *</label>
-      <input id="ntId" type="text" placeholder="e.g. 3169" autocomplete="off">
+      ${formField({ id: 'ntId', label: 'Task Number *', placeholder: 'e.g. 3169', autocomplete: 'off' })}
       <div id="ntHint" class="hint hidden"></div>
-      <label for="ntName">Task Name *</label>
-      <input id="ntName" type="text" placeholder="Short task title">
-      <label for="ntDesc">Description</label>
-      <textarea id="ntDesc" rows="3" placeholder="Optional details…"></textarea>
-      <label for="ntUser">Assigned To *</label>
-      <input id="ntUser" list="ntUserList" value="${esc(isEveryone() ? '' : curUser)}" placeholder="e.g. Asha">
+      ${formField({ id: 'ntName', label: 'Task Name *', placeholder: 'Short task title' })}
+      ${formField({ id: 'ntDesc', label: 'Description', rows: 3, placeholder: 'Optional details…' })}
+      ${formField({ id: 'ntUser', label: 'Assigned To *', list: 'ntUserList', value: isEveryone() ? '' : curUser, placeholder: 'e.g. Asha' })}
       <datalist id="ntUserList">${state.users.map(u => `<option value="${esc(u.name)}">`).join('')}</datalist>
       <div class="dact">
-        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
-        <button type="button" class="btn" data-a="save">Save task</button>
+        ${renderButton({ className: 'btn ghost', text: 'Cancel', attrs: { 'data-a': 'cancel' } })}
+        ${renderButton({ text: 'Save task', attrs: { 'data-a': 'save' } })}
       </div>
     `);
     const idInp = ov.querySelector('#ntId'), hint = ov.querySelector('#ntHint');
@@ -1869,8 +2079,8 @@
         <div class="preview-pane" id="acPreview"><h4>Live preview</h4><div class="none">Start typing under a tag…</div></div>
       </div>
       <div class="dact">
-        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
-        <button type="button" class="btn" data-a="save">Save changes</button>
+        ${renderButton({ className: 'btn ghost', text: 'Cancel', attrs: { 'data-a': 'cancel' } })}
+        ${renderButton({ text: 'Save changes', attrs: { 'data-a': 'save' } })}
       </div>
     `, true);
 
@@ -1879,8 +2089,20 @@
     const prev = ov.querySelector('#acPreview');
     let ghostList = [];
     let ghostIdx = 0;
+    let ghostTargetIsNew = false;
+    let ghostInsertedNew = false;
+    let ghostDismissed = false;
+    const suggestedNames = new Map();
+    const approvedNames = new Set();
+    const dismissedSuggestionNames = new Set();
+    const dismissedWarningNames = new Set();
+    const dismissedParserWarnings = new Set();
+    const dismissedEnvironmentWarnings = new Set();
+    const suggestionKey = (env, name) => `JCL|${env}|${norm(name)}`;
 
     function getCurrentSuggestion() {
+      ghostTargetIsNew = false;
+      if (!showSuggestions || ghostDismissed) return [];
       const pos = inp.selectionStart ?? inp.value.length;
       const before = inp.value.slice(0, pos);
       const after = inp.value.slice(pos);
@@ -1888,61 +2110,194 @@
       const curLine = before.slice(lineStart);
       if (after.length && after[0] !== '\n') return [];
 
-      // Determine active tag/env from lines above
-      const aboveParsed = parseTagInput(before.slice(0, lineStart));
+      const prefix = before.slice(0, lineStart);
+      const aboveParsed = parseTagInput(prefix);
       let curType = null, curEnv = '';
-      const aboveLines = before.slice(0, lineStart).split('\n').reverse();
+      const aboveLines = prefix.split('\n').reverse();
       for (const rl of aboveLines) {
         const s = rl.trim().toLowerCase();
         if (!s.startsWith('#')) continue;
-        if (s.includes('#dwlg')) { curType = 'JCL'; curEnv = 'DWLG'; break; }
-        if (s.includes('#ddlg')) { curType = 'JCL'; curEnv = 'DDLG'; break; }
-        if (s.includes('#dilg')) { curType = 'JCL'; curEnv = 'DILG'; break; }
-        if (s.includes('#prod') || s.includes('#dplg')) { curType = 'JCL'; curEnv = 'PROD'; break; }
-        if (s.includes('#cobol')) { curType = 'COBOL'; break; }
-        if (s.includes('#copybook')) { curType = 'COPYBOOK'; break; }
-        if (s.includes('#table')) { curType = 'TABLE'; break; }
-        if (s.includes('#files') || s.includes('#file')) { curType = 'FILES'; break; }
-        if (s.includes('#compile')) { curType = 'COMPILE'; break; }
+        const toks = s.split(/\s+/);
+        if (toks.includes('#dwlg')) { curType = 'JCL'; curEnv = 'DWLG'; break; }
+        if (toks.includes('#ddlg')) { curType = 'JCL'; curEnv = 'DDLG'; break; }
+        if (toks.includes('#dilg')) { curType = 'JCL'; curEnv = 'DILG'; break; }
+        if (toks.includes('#prod') || toks.includes('#dplg')) { curType = 'JCL'; curEnv = 'PROD'; break; }
+        if (toks.includes('#cobol')) { curType = 'COBOL'; break; }
+        if (toks.includes('#copybook') || toks.includes('#copybooks')) { curType = 'COPYBOOK'; break; }
+        if (toks.includes('#table')) { curType = 'TABLE'; break; }
+        if (toks.includes('#files') || toks.includes('#file')) { curType = 'FILES'; break; }
+        if (toks.includes('#compile')) { curType = 'COMPILE'; break; }
       }
       if (!curType) return [];
 
-      // Priority 1: Empty line under JCL env -> derive from previous env
       if (curType === 'JCL' && curEnv && !curLine.trim()) {
-        const envOrderIdx = ENVS.indexOf(curEnv);
-        const existingInEnv = new Set([
-          ...compsOfTask(t.id).filter(c => c.type === 'JCL' && c.env === curEnv).map(c => c.name),
-          ...aboveParsed.items.filter(x => x.type === 'JCL' && x.env === curEnv).map(x => x.name)
-        ]);
-        const candidates = [];
-        for (let i = envOrderIdx - 1; i >= 0; i--) {
-          const prevEnv = ENVS[i];
-          const srcNames = [
-            ...aboveParsed.items.filter(x => x.type === 'JCL' && x.env === prevEnv).map(x => x.name),
-            ...compsOfTask(t.id).filter(c => c.type === 'JCL' && c.env === prevEnv).map(c => c.name)
-          ];
-          srcNames.forEach(sn => {
-            const d = deriveJclName(sn, curEnv);
-            if (d && !existingInEnv.has(d) && !candidates.includes(d)) candidates.push(d);
-          });
-          if (candidates.length) break;
-        }
-        return candidates;
+        const probe = parseTagInput(`${prefix}__RT_SUGGESTION__`).items.find(x =>
+          x.type === 'JCL' && x.env === curEnv && x.name === '__RT_SUGGESTION__'
+        );
+        ghostTargetIsNew = Boolean(probe?.isNew);
+        return getJclSuggestions(curEnv, aboveParsed.items);
       }
 
-      // Priority 2: Prefix >= 2 chars from historical components
-      const prefix = curLine.trim().toUpperCase();
-      if (prefix.length < 2 || curType === 'FILES') return [];
+      const typedPrefix = curLine.trim().toUpperCase();
+      if (typedPrefix.length < 2 || curType === 'FILES') return [];
       const seen = new Set(), out = [];
       state.components
         .filter(c => c.type === curType && (curType !== 'JCL' || c.env === curEnv))
         .forEach(c => {
           const nm = c.name.toUpperCase();
-          if (nm.startsWith(prefix) && nm !== prefix && !seen.has(nm)) { seen.add(nm); out.push(nm); }
+          if (nm.startsWith(typedPrefix) && nm !== typedPrefix && !seen.has(nm)) {
+            seen.add(nm);
+            out.push({ name: nm, label: '', isNew: false, env: '' });
+          }
         });
       return out.slice(0, 8);
     }
 
+    function getJclSuggestions(targetEnv, typedItems = []) {
+      const existing = compsOfTask(t.id);
+      const targetNames = new Set([
+        ...existing.filter(c => c.type === 'JCL' && c.env === targetEnv).map(c => norm(c.name)),
+        ...typedItems.filter(x => x.type === 'JCL' && x.env === targetEnv).map(x => norm(x.name))
+      ]);
+      const sourcePriority = { PROD: 0, DDLG: 1 };
+      const sources = [
+        ...typedItems.filter(x => x.type === 'JCL'),
+        ...existing.filter(x => x.type === 'JCL')
+      ].filter(x => Object.prototype.hasOwnProperty.call(sourcePriority, x.env))
+        .sort((a, b) => sourcePriority[a.env] - sourcePriority[b.env]);
+      const out = [];
+      const seen = new Set(targetNames);
+      const add = suggestion => {
+        const key = norm(suggestion.name);
+        if (seen.has(key) || dismissedSuggestionNames.has(suggestionKey(targetEnv, suggestion.name))) return;
+        seen.add(key);
+        out.push({ ...suggestion, env: targetEnv });
+      };
+      sources.forEach(source => {
+        if (source.env === targetEnv) return;
+        const converted = convertJcl(source.name, source.env, targetEnv);
+        if (!converted) return;
+        add({
+          name: converted.name,
+          label: source.loadJobTable ? `load job · ${source.loadJobTable}` : `from ${source.name}`,
+          isNew: Boolean(source.isNew),
+          optional: targetEnv === 'DWLG'
+        });
+      });
+      const tables = [
+        ...typedItems.filter(x => x.type === 'TABLE').map(x => x.name),
+        ...existing.filter(x => x.type === 'TABLE').map(x => x.name)
+      ];
+      tables.forEach(table => {
+        const prodName = loadJobFromTable(table);
+        const converted = prodName && convertJcl(prodName, 'PROD', targetEnv);
+        if (!converted) return;
+        add({
+          name: converted.name,
+          label: `load job · ${table}`,
+          isNew: false,
+          optional: targetEnv === 'DWLG'
+        });
+      });
+      return out;
+    }
+    function transformJclInputLines(targetEnv, transformLine) {
+      const typeTags = {
+        '#cobol': 'COBOL', '#copybook': 'COPYBOOK', '#copybooks': 'COPYBOOK',
+        '#table': 'TABLE', '#files': 'FILES', '#file': 'FILES', '#compile': 'COMPILE'
+      };
+      const envTags = { '#dwlg': 'DWLG', '#ddlg': 'DDLG', '#dilg': 'DILG', '#prod': 'PROD', '#dplg': 'PROD' };
+      let currentType = '', currentEnvs = [], changed = false;
+      const sourceLines = inp.value.split(/\r?\n/);
+      const lines = [];
+      const applyTransform = raw => {
+        const result = transformLine(raw);
+        return {
+          value: result.value ?? raw,
+          keep: result.keep !== false,
+          changed: Boolean(result.changed)
+        };
+      };
+      for (let i = 0; i < sourceLines.length; i++) {
+        const raw = sourceLines[i];
+        const line = raw.trim();
+        if (line.startsWith('#')) {
+          const tokens = line.toLowerCase().split(/\s+/);
+          const envs = [...new Set(tokens.map(token => envTags[token]).filter(Boolean))];
+          if (envs.length > 1 && envs.includes(targetEnv)) {
+            let end = i + 1;
+            while (end < sourceLines.length) {
+              const next = sourceLines[end].trim();
+              if (next.startsWith('#') && next.toLowerCase() !== '#new') {
+                const nextTokens = next.toLowerCase().split(/\s+/);
+                if (nextTokens.some(token => envTags[token] || token === '#jcl' || typeTags[token])) break;
+              }
+              end++;
+            }
+            const body = sourceLines.slice(i + 1, end);
+            const transformedBody = body.map(applyTransform);
+            if (transformedBody.some(result => result.changed)) {
+              envs.forEach(env => {
+                lines.push(`#${env}`);
+                const results = env === targetEnv ? transformedBody : body.map(value => ({ value, keep: true }));
+                results.forEach(result => { if (result.keep) lines.push(result.value); });
+              });
+              changed = true;
+              currentType = 'JCL';
+              currentEnvs = envs;
+              i = end - 1;
+              continue;
+            }
+          }
+          if (envs.length) {
+            currentType = 'JCL';
+            currentEnvs = envs;
+          } else if (tokens.includes('#jcl')) {
+            currentType = 'JCL';
+            currentEnvs = [];
+          } else {
+            const typeTag = tokens.find(token => typeTags[token]);
+            if (typeTag) {
+              currentType = typeTags[typeTag];
+              currentEnvs = [];
+            }
+          }
+          lines.push(raw);
+          continue;
+        }
+        if (currentType !== 'JCL' || !currentEnvs.includes(targetEnv)) {
+          lines.push(raw);
+          continue;
+        }
+        const result = applyTransform(raw);
+        if (result.changed) changed = true;
+        if (result.keep) lines.push(result.value);
+      }
+      if (changed) inp.value = lines.join('\n');
+      return changed;
+    }
+
+    function removeJclSuggestionFromInput(targetEnv, targetName) {
+      const changed = transformJclInputLines(targetEnv, raw => {
+        const line = raw.trim();
+        const loadJob = /^(\S+)\s+-\s+(.+)$/i.exec(line);
+        const names = loadJob ? [loadJob[1]] : line.split(/[\s,;]+/).filter(Boolean);
+        const remaining = names.filter(name => norm(name) !== norm(targetName));
+        if (remaining.length === names.length) return { value: raw };
+        return {
+          value: remaining.length ? (loadJob ? `${remaining[0]} - ${loadJob[2]}` : remaining.join(' ')) : '',
+          keep: remaining.length > 0,
+          changed: true
+        };
+      });
+      if (changed) {
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+
+    function correctJclNameInInput(targetEnv, oldName, correctedName) {
+      return transformJclInputLines(targetEnv, raw => replaceJclNameTokens(raw, oldName, correctedName));
+    }
     function updatePreviewAndGhost() {
       const parsed = parseTagInput(inp.value);
       const existing = compsOfTask(t.id);
@@ -1952,13 +2307,58 @@
 
       let h = `<h4>Live preview (${toAdd.length} new${skipped.length ? `, ${skipped.length} duplicate skipped` : ''})</h4>`;
       parsed.errors.forEach(e => { h += `<div class="prev-err">✖ ${esc(e)}</div>`; });
-      parsed.warnings.forEach(w => { h += `<div class="prev-warn">⚠ ${esc(w)}</div>`; });
+      if (showWarnings) {
+        const environmentWarnings = jclEnvironmentWarningGroups(parsed.items);
+        const environmentMessages = new Set(environmentWarnings.flatMap(warning => warning.messages));
+        parsed.warnings.forEach(w => {
+          if (environmentMessages.has(w) || dismissedParserWarnings.has(w)) return;
+          h += renderWarningRow(
+            esc(w),
+            renderDismissButton({ attrs: { 'data-dismiss-parser-warning': true, 'data-warning': w } })
+          );
+        });
+        const visibleEnvironmentWarnings = environmentWarnings.filter(warning => !dismissedEnvironmentWarnings.has(warning.key));
+        visibleEnvironmentWarnings.forEach(warning => {
+          const corrected = correctJclNameForEnv(warning.name, warning.env);
+          const acceptButton = showAcceptWarningChanges
+            ? renderAcceptButton({
+              attrs: { 'data-accept-jcl-warning': true, 'data-warning-env': warning.env, 'data-warning-name': warning.name },
+              title: corrected ? 'Correct this JCL name' : 'This name cannot be safely corrected automatically',
+              ariaLabel: `Correct ${warning.name} for ${warning.env}`,
+              disabled: !corrected
+            })
+            : '';
+          h += renderWarningRow(
+            `<b>${esc(warning.env)} · ${esc(warning.name)}</b> — ${warning.messages.map(esc).join(' ')}`,
+            acceptButton,
+            renderDismissButton({
+              attrs: { 'data-dismiss-jcl-warning': true, 'data-warning-key': warning.key },
+              ariaLabel: `Dismiss ${warning.env} naming warning`
+            })
+          );
+        });
+        if (showAcceptWarningChanges && visibleEnvironmentWarnings.some(warning => correctJclNameForEnv(warning.name, warning.env))) {
+          h += renderButton({ className: 'btn ghost sm', text: '✓ Accept all naming corrections', attrs: { 'data-accept-all-jcl-warnings': true } });
+        }
+      }
+      const presentKeys = new Set(parsed.items.filter(x => x.type === 'JCL').map(x => suggestionKey(x.env, x.name)));
+      for (const key of suggestedNames.keys()) {
+        if (!presentKeys.has(key)) { suggestedNames.delete(key); approvedNames.delete(key); }
+      }
       const renderPreviewItem = it => {
         const dup = isDup(it);
         const clashes = dup ? [] : findClashes(it.type, it.env, it.name, t.id);
         const top = clashes.find(c => c.isOpen) || clashes[0];
         const clashMsg = clashes.map(x => clashText(x, it.name)).join('\n');
-        return `<div class="prev-item ${dup ? 'prev-skip' : ''}">${esc(it.name)} ${dup ? '<small>(exists)</small>' : top ? `<button type="button" class="clash-ico ${top.isOpen ? 'open' : 'done'}" data-clash-msg="${esc(clashMsg)}" title="${esc(clashText(top, it.name))}" aria-label="View clash warning">${top.isOpen ? '⚠' : 'ℹ'}</button>` : ''}</div>`;
+        const key = it.type === 'JCL' ? suggestionKey(it.env, it.name) : '';
+        const removeSuggestion = key && suggestedNames.has(key)
+          ? renderDismissButton({
+            attrs: { 'data-dismiss-add-suggestion': true, 'data-suggestion-env': it.env, 'data-suggestion-name': it.name },
+            title: 'Remove suggested name',
+            ariaLabel: `Remove suggested name ${it.name}`
+          })
+          : '';
+        return `<div class="prev-item ${dup ? 'prev-skip' : ''}">${esc(it.name)}${it.loadJobTable ? ` <small>load job · ${esc(it.loadJobTable)}</small>` : ''} ${dup ? '<small>(exists)</small>' : top ? `<button type="button" class="clash-ico ${top.isOpen ? 'open' : 'done'}" data-clash-msg="${esc(clashMsg)}" title="${esc(clashText(top, it.name))}" aria-label="View clash warning">${top.isOpen ? '⚠' : 'ℹ'}</button>` : ''}${removeSuggestion}</div>`;
       };
       COMP_TYPES.forEach(tp => {
         const typeItems = parsed.items.filter(x => x.type === tp);
@@ -1990,6 +2390,32 @@
           h += `</div>`;
         });
       });
+
+      if (showSuggestions) {
+        const pending = [...suggestedNames.entries()].filter(([key]) => !approvedNames.has(key));
+        const available = ENVS.flatMap(env => getJclSuggestions(env, parsed.items));
+        h += `<div class="suggestion-block"><h4>Suggested names</h4>`;
+        if (pending.length) {
+          if (showWarnings && pending.some(([key]) => !dismissedWarningNames.has(key))) {
+            h += `<div class="suggestion-hint"><span>Suggested names — please check them, then press “Approve”.</span>
+              ${renderDismissButton({ attrs: { 'data-dismiss-suggestion-warning': true }, ariaLabel: 'Dismiss suggestion warning' })}</div>`;
+          }
+          h += renderButton({ className: 'btn ghost sm suggestion-approve', text: '✓ Approve suggested names', attrs: { 'data-approve-suggestions': true } });
+        }
+        if (available.length) {
+          ENVS.forEach(env => {
+            const envSuggestions = available.filter(x => x.env === env);
+            if (!envSuggestions.length) return;
+            h += `<div class="suggestion-env"><b>${env}</b>${envSuggestions.map(x =>
+              `<div class="suggestion-row"><code>${esc(x.name)}</code><span>${esc(x.label)}</span>${x.optional ? '<small>optional – not every job exists in DWLG</small>' : ''}${x.isNew ? '<small>Create new JCL</small>' : ''}${renderDismissButton({ attrs: { 'data-dismiss-add-suggestion': true, 'data-suggestion-env': x.env, 'data-suggestion-name': x.name }, title: 'Ignore this suggestion', ariaLabel: `Ignore suggestion ${x.name}` })}</div>`
+            ).join('')}</div>`;
+          });
+          h += renderButton({ className: 'btn ghost sm', text: 'Add all to the box', attrs: { 'data-add-all-suggestions': true } });
+        } else {
+          h += `<div class="none">No other environment names to suggest.</div>`;
+        }
+        h += `</div>`;
+      }
       prev.innerHTML = h;
 
       // Ghost mirror
@@ -1999,12 +2425,13 @@
       const before = inp.value.slice(0, pos);
       const lineStart = before.lastIndexOf('\n') + 1;
       const typed = before.slice(lineStart).trim();
-      const sug = ghostList[ghostIdx] || '';
-      const ghostSuffix = sug ? (typed ? sug.slice(typed.length) : sug) : '';
-      mirror.innerHTML = `${esc(before)}<span class="ghost-text">${esc(ghostSuffix)}</span>${esc(inp.value.slice(pos))}`;
+      const sug = ghostList[ghostIdx];
+      const ghostSuffix = sug ? (typed ? sug.name.slice(typed.length) : sug.name) : '';
+      const ghostLabel = sug ? `${sug.label}${sug.optional ? ' · optional – not every job exists in DWLG' : ''}` : '';
+      mirror.innerHTML = `${esc(before)}<span class="ghost-text">${esc(ghostSuffix)}</span>${ghostLabel ? `<span class="ghost-label"> ${esc(ghostLabel)}</span>` : ''}${esc(inp.value.slice(pos))}`;
     }
 
-    inp.addEventListener('input', () => { ghostIdx = 0; updatePreviewAndGhost(); });
+    inp.addEventListener('input', () => { ghostIdx = 0; ghostDismissed = false; ghostInsertedNew = false; updatePreviewAndGhost(); });
     inp.addEventListener('keyup', updatePreviewAndGhost);
     inp.addEventListener('scroll', () => { mirror.scrollTop = inp.scrollTop; });
     inp.addEventListener('keydown', e => {
@@ -2015,12 +2442,29 @@
         const before = inp.value.slice(0, pos);
         const lineStart = before.lastIndexOf('\n') + 1;
         const after = inp.value.slice(pos);
-        inp.value = before.slice(0, lineStart) + sug + '\n' + after;
-        inp.selectionStart = inp.selectionEnd = lineStart + sug.length + 1;
+        let prefixTag = '';
+        let acceptedIsNew = ghostTargetIsNew;
+        if (sug.env && sug.isNew && !ghostTargetIsNew) {
+          prefixTag = '#new\n';
+          acceptedIsNew = true;
+          ghostInsertedNew = true;
+        } else if (sug.env && !sug.isNew && ghostTargetIsNew && ghostInsertedNew) {
+          prefixTag = `#${sug.env}\n`;
+          acceptedIsNew = false;
+          ghostInsertedNew = false;
+        }
+        const insertion = `${prefixTag}${sug.name}\n`;
+        inp.value = before.slice(0, lineStart) + insertion + after;
+        inp.selectionStart = inp.selectionEnd = lineStart + insertion.length;
+        if (sug.env) {
+          const accepted = { ...sug, isNew: Boolean(sug.isNew || acceptedIsNew) };
+          suggestedNames.set(suggestionKey(sug.env, sug.name), accepted);
+        }
         ghostIdx = 0;
         updatePreviewAndGhost();
       } else if (e.key === 'Escape' && ghostList.length) {
         e.stopPropagation();
+        ghostDismissed = true;
         ghostList = [];
         mirror.innerHTML = '';
       } else if (e.key === 'ArrowDown' && ghostList.length > 1) {
@@ -2037,9 +2481,93 @@
       const ins = `${pre}${tg}\n`;
       inp.value = inp.value.slice(0, pos) + ins + inp.value.slice(pos);
       inp.selectionStart = inp.selectionEnd = pos + ins.length;
+      ghostInsertedNew = false;
       inp.focus();
       updatePreviewAndGhost();
     }));
+
+    prev.addEventListener('click', e => {
+      if (e.target.closest('[data-accept-all-jcl-warnings]')) {
+        const warnings = jclEnvironmentWarningGroups(parseTagInput(inp.value).items)
+          .filter(warning => !dismissedEnvironmentWarnings.has(warning.key));
+        let changed = false;
+        warnings.forEach(warning => {
+          const corrected = correctJclNameForEnv(warning.name, warning.env);
+          if (corrected) changed = correctJclNameInInput(warning.env, warning.name, corrected) || changed;
+          dismissedEnvironmentWarnings.delete(warning.key);
+        });
+        if (changed) inp.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+      }
+      const acceptWarningBtn = e.target.closest('[data-accept-jcl-warning]');
+      if (acceptWarningBtn) {
+        const env = acceptWarningBtn.dataset.warningEnv;
+        const name = acceptWarningBtn.dataset.warningName;
+        const corrected = correctJclNameForEnv(name, env);
+        if (corrected && correctJclNameInInput(env, name, corrected)) {
+          dismissedEnvironmentWarnings.delete(`${env}|${norm(name)}`);
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        return;
+      }
+      const dismissJclWarningBtn = e.target.closest('[data-dismiss-jcl-warning]');
+      if (dismissJclWarningBtn) {
+        dismissedEnvironmentWarnings.add(dismissJclWarningBtn.dataset.warningKey);
+        updatePreviewAndGhost();
+        return;
+      }
+      const parserWarningBtn = e.target.closest('[data-dismiss-parser-warning]');
+      if (parserWarningBtn) {
+        dismissedParserWarnings.add(parserWarningBtn.dataset.warning);
+        updatePreviewAndGhost();
+        return;
+      }
+      if (e.target.closest('[data-dismiss-suggestion-warning]')) {
+        suggestedNames.forEach((_, key) => {
+          if (!approvedNames.has(key)) dismissedWarningNames.add(key);
+        });
+        updatePreviewAndGhost();
+        return;
+      }
+      const removeSuggestionBtn = e.target.closest('[data-dismiss-add-suggestion]');
+      if (removeSuggestionBtn) {
+        const env = removeSuggestionBtn.dataset.suggestionEnv;
+        const name = removeSuggestionBtn.dataset.suggestionName;
+        const key = suggestionKey(env, name);
+        dismissedSuggestionNames.add(key);
+        const wasInserted = suggestedNames.has(key);
+        suggestedNames.delete(key);
+        approvedNames.delete(key);
+        if (wasInserted) removeJclSuggestionFromInput(env, name);
+        updatePreviewAndGhost();
+        return;
+      }
+      if (e.target.closest('[data-approve-suggestions]')) {
+        suggestedNames.forEach((_, key) => approvedNames.add(key));
+        updatePreviewAndGhost();
+        return;
+      }
+      if (e.target.closest('[data-add-all-suggestions]')) {
+        const parsed = parseTagInput(inp.value);
+        const available = ENVS.flatMap(env => getJclSuggestions(env, parsed.items));
+        if (!available.length) return;
+        const chunks = [];
+        ENVS.forEach(env => {
+          const list = available.filter(x => x.env === env);
+          if (!list.length) return;
+          const ordinary = list.filter(x => !x.isNew);
+          const newlyCreated = list.filter(x => x.isNew);
+          chunks.push(`#${env}${ordinary.length ? `\n${ordinary.map(x => x.name).join('\n')}` : ''}${newlyCreated.length ? `\n#new\n${newlyCreated.map(x => x.name).join('\n')}` : ''}`);
+          list.forEach(x => suggestedNames.set(suggestionKey(env, x.name), x));
+        });
+        const addition = chunks.join('\n');
+        inp.value = `${inp.value.trimEnd()}${inp.value.trim() ? '\n' : ''}${addition}\n`;
+        inp.selectionStart = inp.selectionEnd = inp.value.length;
+        ghostInsertedNew = false;
+        inp.focus();
+        updatePreviewAndGhost();
+      }
+    });
 
     const done = () => ov.remove();
     ov.addEventListener('click', async e => {
@@ -2047,6 +2575,18 @@
       if (e.target.dataset.a === 'save') {
         const parsed = parseTagInput(inp.value);
         if (!parsed.items.length) return toast('No valid components to add.', 'err');
+        const pending = [...suggestedNames.keys()].filter(key => !approvedNames.has(key));
+        if (pending.length) {
+          const approved = await confirmBox(
+            'Approve suggested names?',
+            `${pending.length} suggested names are not approved yet. Approve them and save?`,
+            '',
+            'Approve and save',
+            'Go back'
+          );
+          if (!approved) return;
+          pending.forEach(key => approvedNames.add(key));
+        }
         try {
           let added = 0;
           await commit(() => {
@@ -2077,57 +2617,345 @@
     const rel = relOfTask(t);
     const compRO = !rel || rel.status !== 'In Progress';
     const comps = compsOfTask(t.id);
-    const namesOf = (type, env = '') => comps.filter(c => c.type === type && c.env === env).map(c => c.name).join('\n');
+    const namesOf = (type, env = '') => {
+      const list = comps.filter(c => c.type === type && c.env === env);
+      const ordinary = list.filter(c => type === 'COMPILE' || !c.isNew).map(c => c.name);
+      const newlyCreated = type === 'COMPILE' ? [] : list.filter(c => c.isNew).map(c => c.name);
+      return `${ordinary.join('\n')}${newlyCreated.length ? `${ordinary.length ? '\n' : ''}#new\n${newlyCreated.join('\n')}` : ''}`;
+    };
 
     const ov = modal(`
       <h3>Edit Task #${esc(t.id)}</h3>
       <div class="form">
-        <div><label>Task Number</label><input type="text" value="${esc(t.id)}" readonly></div>
-        <div><label>Release</label><input type="text" value="${esc(t.release)}" readonly></div>
-        <div class="full"><label for="etName">Task Name *</label><input id="etName" type="text" value="${esc(t.name)}"></div>
-        <div class="full"><label for="etDesc">Description</label><textarea id="etDesc" rows="2">${esc(t.desc)}</textarea></div>
-        <div><label for="etUser">Assigned To</label><input id="etUser" value="${esc(t.user)}"></div>
+        ${formField({ id: 'etTaskNumber', label: 'Task Number', value: t.id, readOnly: true, wrapperClass: 'form-field' })}
+        ${formField({ id: 'etRelease', label: 'Release', value: t.release, readOnly: true, wrapperClass: 'form-field' })}
+        ${formField({ id: 'etName', label: 'Task Name *', value: t.name, wrapperClass: 'full' })}
+        ${formField({ id: 'etDesc', label: 'Description', value: t.desc, rows: 2, wrapperClass: 'full' })}
+        ${formField({ id: 'etUser', label: 'Assigned To', value: t.user, wrapperClass: 'form-field' })}
         <div><label for="etStatus">Status</label><select id="etStatus">${TASK_STATUSES.map(s => `<option ${t.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
-        <div><label for="etCOBOL">COBOL</label><textarea id="etCOBOL" ${compRO ? 'readonly' : ''}>${esc(namesOf('COBOL'))}</textarea></div>
-        <div><label for="etCOPYBOOK">Copybooks</label><textarea id="etCOPYBOOK" ${compRO ? 'readonly' : ''}>${esc(namesOf('COPYBOOK'))}</textarea></div>
-        <div><label for="etTABLE">Tables</label><textarea id="etTABLE" ${compRO ? 'readonly' : ''}>${esc(namesOf('TABLE'))}</textarea></div>
+        <div class="edit-component-field">
+          <div class="edit-field-head"><label for="etCOBOL">COBOL</label><button type="button" class="tag-btn edit-insert-new" data-edit-insert-new="#etCOBOL" ${compRO ? 'disabled' : ''}>#new</button></div>
+          <textarea id="etCOBOL" ${compRO ? 'readonly' : ''}>${esc(namesOf('COBOL'))}</textarea>
+        </div>
+        <div class="edit-component-field">
+          <div class="edit-field-head"><label for="etCOPYBOOK">Copybooks</label><button type="button" class="tag-btn edit-insert-new" data-edit-insert-new="#etCOPYBOOK" ${compRO ? 'disabled' : ''}>#new</button></div>
+          <textarea id="etCOPYBOOK" ${compRO ? 'readonly' : ''}>${esc(namesOf('COPYBOOK'))}</textarea>
+        </div>
+        <div class="edit-component-field">
+          <div class="edit-field-head"><label for="etTABLE">Tables</label><button type="button" class="tag-btn edit-insert-new" data-edit-insert-new="#etTABLE" ${compRO ? 'disabled' : ''}>#new</button></div>
+          <textarea id="etTABLE" ${compRO ? 'readonly' : ''}>${esc(namesOf('TABLE'))}</textarea>
+        </div>
         <div class="full jclgroup">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-            <label style="margin:0">JCL Environments</label>
-            <button type="button" class="btn ghost sm" id="btnFillEnvs" ${compRO ? 'disabled' : ''}>Fill other environments</button>
+          <div class="edit-jcl-heading">
+            <label>JCL Environments</label>
+            <button type="button" class="btn ghost sm" id="btnFillEnvs" ${compRO ? 'disabled' : ''} ${showSuggestions ? '' : 'hidden'}>Fill other environments</button>
           </div>
+          <div id="editSuggestionBanner"></div>
           <div class="fenv">
-            ${ENVS.map(env => `<div><span class="envtag">${env}</span><textarea id="etJCL_${env}" ${compRO ? 'readonly' : ''}>${esc(namesOf('JCL', env))}</textarea></div>`).join('')}
+            ${ENVS.map(env => `<div class="edit-component-field">
+              <div class="edit-field-head"><span class="envtag">${env}</span><button type="button" class="tag-btn edit-insert-new" data-edit-insert-new="#etJCL_${env}" ${compRO ? 'disabled' : ''}>#new</button></div>
+              <textarea id="etJCL_${env}" ${compRO ? 'readonly' : ''}>${esc(namesOf('JCL', env))}</textarea>
+            </div>`).join('')}
           </div>
         </div>
-        <div><label for="etFILES">Files / Datasets</label><textarea id="etFILES" ${compRO ? 'readonly' : ''}>${esc(namesOf('FILES'))}</textarea></div>
-        <div><label for="etCOMPILE">Compile</label><textarea id="etCOMPILE" ${compRO ? 'readonly' : ''}>${esc(namesOf('COMPILE'))}</textarea></div>
+        <div class="edit-component-field">
+          <div class="edit-field-head"><label for="etFILES">Files / Datasets</label><button type="button" class="tag-btn edit-insert-new" data-edit-insert-new="#etFILES" ${compRO ? 'disabled' : ''}>#new</button></div>
+          <textarea id="etFILES" ${compRO ? 'readonly' : ''}>${esc(namesOf('FILES'))}</textarea>
+        </div>
+        <div class="edit-component-field">
+          <div class="edit-field-head"><label for="etCOMPILE">Compile</label></div>
+          <textarea id="etCOMPILE" ${compRO ? 'readonly' : ''}>${esc(namesOf('COMPILE'))}</textarea>
+          <div class="hint warn hidden" id="editCompileNewWarning" role="alert">New programs are compiled automatically. Do not add a #new tag in Compile.</div>
+        </div>
         <div class="full"><label for="etRemarks">Remarks</label><textarea id="etRemarks" rows="2">${esc(t.remarks)}</textarea></div>
       </div>
-      ${compRO ? `<div class="hint err" style="margin-top:8px">${esc(relBlockedMsg(rel, 'changes'))}</div>` : ''}
+      ${compRO ? `<div class="hint err edit-blocked-message">${esc(relBlockedMsg(rel, 'changes'))}</div>` : ''}
       <div class="dact">
-        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
-        <button type="button" class="btn" data-a="save">Save changes</button>
+        ${renderButton({ className: 'btn ghost', text: 'Cancel', attrs: { 'data-a': 'cancel' } })}
+        ${renderButton({ text: 'Save changes', attrs: { 'data-a': 'save' } })}
       </div>
     `, true);
 
+    const editSuggestedNames = new Map();
+    const editApprovedNames = new Set();
+    const editDismissedSuggestions = new Set();
+    const editDismissedWarnings = new Set();
+    const editDismissedNameWarnings = new Set();
+    const editSuggestionKey = (env, name) => `${env}|${norm(name)}`;
+    const parseJclBoxLine = line => {
+      const clean = String(line || '').trim();
+      if (!clean || clean.toLowerCase() === '#new') return { name: '', loadJobTable: '' };
+      const match = /^(\S+)\s+-\s+(.+)$/i.exec(clean);
+      return {
+        name: (match ? match[1] : clean).toUpperCase(),
+        loadJobTable: match && /^[A-Z0-9]{2}TB\d*?\d{2}$/i.test(match[2].trim()) ? match[2].trim().toUpperCase() : ''
+      };
+    };
+    const parseEditJclBox = env => {
+      let isNew = false;
+      const seen = new Set(), out = [];
+      ov.querySelector(`#etJCL_${env}`).value.split(/[\n\r]+/).forEach(line => {
+        if (line.trim().toLowerCase() === '#new') { isNew = true; return; }
+        const parsed = parseJclBoxLine(line);
+        const key = norm(parsed.name);
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        out.push({ ...parsed, isNew });
+      });
+      return out;
+    };
+    const appendEditJclSuggestions = (box, items) => {
+      const lines = box.value.split(/\r?\n/);
+      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+      const normalNames = items.filter(x => !x.isNew).map(x => x.name);
+      const newNames = items.filter(x => x.isNew).map(x => x.name);
+      let markerIndex = lines.findIndex(line => line.trim().toLowerCase() === '#new');
+      if (normalNames.length) lines.splice(markerIndex < 0 ? lines.length : markerIndex, 0, ...normalNames);
+      markerIndex = lines.findIndex(line => line.trim().toLowerCase() === '#new');
+      if (newNames.length) {
+        if (markerIndex < 0) lines.push('#new');
+        lines.splice(lines.length, 0, ...newNames);
+      }
+      box.value = lines.join('\n');
+    };
+    const removeEditJclSuggestion = (env, name) => {
+      const box = ov.querySelector(`#etJCL_${env}`);
+      let removed = false;
+      box.value = box.value.split(/\r?\n/).filter(line => {
+        if (line.trim().toLowerCase() === '#new') return true;
+        if (norm(parseJclBoxLine(line).name) !== norm(name)) return true;
+        removed = true;
+        return false;
+      }).join('\n');
+      if (removed) box.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const correctEditJclName = (env, oldName, correctedName) => {
+      const box = ov.querySelector(`#etJCL_${env}`);
+      let changed = false;
+      box.value = box.value.split(/\r?\n/).map(line => {
+        if (line.trim().toLowerCase() === '#new') return line;
+        const replacement = replaceJclNameTokens(line, oldName, correctedName);
+        changed ||= replacement.changed;
+        return replacement.value;
+      }).join('\n');
+      return changed;
+    };
+    const refreshEditSuggestionBanner = () => {
+      for (const [key, suggestion] of editSuggestedNames) {
+        const lines = ov.querySelector(`#etJCL_${suggestion.env}`).value.split(/[\n\r]+/)
+          .map(parseJclBoxLine).map(x => norm(x.name));
+        if (!lines.includes(norm(suggestion.name))) {
+          editSuggestedNames.delete(key);
+          editApprovedNames.delete(key);
+        }
+      }
+      const allSuggestions = showSuggestions ? [...editSuggestedNames.entries()] : [];
+      const pending = allSuggestions.filter(([key]) => !editApprovedNames.has(key));
+      const banner = ov.querySelector('#editSuggestionBanner');
+      const editJclItems = ENVS.flatMap(env =>
+        parseEditJclBox(env).map(item => ({ ...item, type: 'JCL', env }))
+      );
+      const nameWarnings = [
+        ...jclEnvironmentWarningGroups(editJclItems),
+        ...editJclItems.filter(item => !NAME_RE.test(item.name)).map(item => ({
+          key: `${item.env}|${norm(item.name)}|length`,
+          env: item.env,
+          name: item.name,
+          messages: [`"${item.name}" doesn't match 1–8 chars (A-Z, 0-9, @, #, $, §).`],
+          notEnvironmentCorrection: true
+        }))
+      ];
+      const visibleNameWarnings = showWarnings
+        ? nameWarnings.filter(warning => !editDismissedNameWarnings.has(warning.key))
+        : [];
+      let bannerHtml = visibleNameWarnings.map(warning => {
+        const corrected = warning.notEnvironmentCorrection ? null : correctJclNameForEnv(warning.name, warning.env);
+        const canCorrect = Boolean(corrected) && !compRO;
+        const acceptButton = showAcceptWarningChanges && !warning.notEnvironmentCorrection
+          ? renderAcceptButton({
+            attrs: { 'data-accept-edit-jcl-warning': true, 'data-warning-env': warning.env, 'data-warning-name': warning.name },
+            title: compRO ? 'Changes are read-only in this release' : canCorrect ? 'Correct this JCL name' : 'This name cannot be safely corrected automatically',
+            ariaLabel: `Correct ${warning.name} for ${warning.env}`,
+            disabled: !canCorrect
+          })
+          : '';
+        return renderWarningRow(
+          `<b>${esc(warning.env)} · ${esc(warning.name)}</b> — ${warning.messages.map(esc).join(' ')}`,
+          acceptButton,
+          renderDismissButton({
+            attrs: { 'data-dismiss-edit-name-warning': true, 'data-warning-key': warning.key },
+            ariaLabel: `Dismiss ${warning.env} JCL naming warning`
+          })
+        );
+      }).join('');
+      const correctableWarnings = nameWarnings.filter(warning =>
+        !warning.notEnvironmentCorrection && !editDismissedNameWarnings.has(warning.key) &&
+        correctJclNameForEnv(warning.name, warning.env)
+      );
+      if (showWarnings && showAcceptWarningChanges && !compRO && correctableWarnings.length) {
+        bannerHtml += renderButton({ className: 'btn ghost sm', text: '✓ Accept all naming corrections', attrs: { 'data-accept-all-edit-jcl-warnings': true } });
+      }
+      if (allSuggestions.length) {
+        const suggestionWarning = showWarnings && pending.some(([key]) => !editDismissedWarnings.has(key))
+          ? `<div class="suggestion-hint"><span>Suggested names — please check them, then press “Approve”.</span>
+            ${renderDismissButton({ attrs: { 'data-dismiss-edit-warning': true }, ariaLabel: 'Dismiss suggestion warning' })}</div>`
+          : '';
+        bannerHtml += `${suggestionWarning}
+        ${ENVS.map(env => {
+          const items = allSuggestions.map(([, suggestion]) => suggestion).filter(x => x.env === env);
+          return items.length ? `<div class="edit-suggestion-env"><b>${env}</b>${items.map(x =>
+            `<div class="suggestion-row"><code>${esc(x.name)}</code><span>${esc(x.label)}</span>${x.optional ? '<small>optional – not every job exists in DWLG</small>' : ''}${x.isNew ? '<small>Create new JCL</small>' : ''}${renderDismissButton({ attrs: { 'data-dismiss-edit-suggestion': true, 'data-suggestion-env': x.env, 'data-suggestion-name': x.name }, title: 'Remove suggested name', ariaLabel: `Remove suggested name ${x.name}` })}</div>`
+          ).join('')}</div>` : '';
+        }).join('')}
+        ${pending.length ? renderButton({ className: 'btn ghost sm', text: '✓ Approve suggested names', attrs: { 'data-approve-edit-suggestions': true } }) : ''}`;
+      }
+      banner.innerHTML = bannerHtml;
+    };
+    ENVS.forEach(env => ov.querySelector(`#etJCL_${env}`).addEventListener('input', refreshEditSuggestionBanner));
+    refreshEditSuggestionBanner();
+    ov.querySelectorAll('[data-edit-insert-new]').forEach(button => button.addEventListener('click', () => {
+      const box = ov.querySelector(button.dataset.editInsertNew);
+      const lines = box.value.split(/\r?\n/);
+      const markerLine = lines.findIndex(line => line.trim().toLowerCase() === '#new');
+      if (markerLine >= 0) {
+        if (!box.value.endsWith('\n')) {
+          box.value += '\n';
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        box.focus();
+        box.selectionStart = box.selectionEnd = box.value.length;
+        return;
+      }
+      const value = box.value.trimEnd();
+      box.value = `${value}${value ? '\n' : ''}#new\n`;
+      box.focus();
+      box.selectionStart = box.selectionEnd = box.value.length;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    }));
+    const compileBox = ov.querySelector('#etCOMPILE');
+    const compileNewWarning = ov.querySelector('#editCompileNewWarning');
+    const refreshCompileNewWarning = () => {
+      compileNewWarning.classList.toggle('hidden', !compileBox.value.split(/[\n\r]+/).some(line => line.trim().toLowerCase() === '#new'));
+    };
+    compileBox.addEventListener('input', refreshCompileNewWarning);
+    refreshCompileNewWarning();
+
     const fillBtn = ov.querySelector('#btnFillEnvs');
     if (fillBtn) fillBtn.addEventListener('click', () => {
-      const srcEnv = ENVS.find(e => ov.querySelector(`#etJCL_${e}`).value.trim());
-      if (!srcEnv) return toast('Fill one JCL environment box first.', 'err');
-      const srcLines = ov.querySelector(`#etJCL_${srcEnv}`).value.split(/[\n\r]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
-      ENVS.forEach(env => {
-        if (env === srcEnv) return;
-        const box = ov.querySelector(`#etJCL_${env}`);
-        if (box.value.trim()) return;
-        box.value = srcLines.map(sn => deriveJclName(sn, env) || sn).join('\n');
+      const sources = ['PROD', 'DDLG'].flatMap(env => {
+        return parseEditJclBox(env).map(line => ({
+          env,
+          name: line.name,
+          loadJobTable: line.loadJobTable,
+          isNew: line.isNew
+        }));
       });
-      toast(`Derived empty JCL boxes from ${srcEnv}.`, 'ok');
+      const tables = [
+        ...ov.querySelector('#etTABLE').value.split(/[\n\r]+/).map(x => x.trim().toUpperCase()).filter(Boolean)
+      ].filter((name, i, all) => all.findIndex(x => norm(x) === norm(name)) === i);
+      if (!sources.length && !tables.length) return toast('Type JCL or table names first.', 'warn');
+
+      const present = new Map(ENVS.map(env => [env, new Set(
+        parseEditJclBox(env).map(x => norm(x.name))
+      )]));
+      const suggestions = [];
+      const addSuggestion = suggestion => {
+        const key = editSuggestionKey(suggestion.env, suggestion.name);
+        if (present.get(suggestion.env).has(norm(suggestion.name)) || editSuggestedNames.has(key) || editDismissedSuggestions.has(key)) return;
+        present.get(suggestion.env).add(norm(suggestion.name));
+        suggestions.push(suggestion);
+      };
+      sources.forEach(source => ENVS.forEach(env => {
+        if (env === source.env) return;
+        const converted = convertJcl(source.name, source.env, env);
+        if (!converted) return;
+        addSuggestion({
+          env,
+          name: converted.name,
+          label: source.loadJobTable ? `load job · ${source.loadJobTable}` : `from ${source.name}`,
+          isNew: source.isNew,
+          optional: env === 'DWLG'
+        });
+      }));
+      tables.forEach(table => {
+        const prodName = loadJobFromTable(table);
+        if (!prodName) return;
+        ENVS.forEach(env => {
+          const converted = convertJcl(prodName, 'PROD', env);
+          if (!converted) return;
+          addSuggestion({ env, name: converted.name, label: `load job · ${table}`, isNew: false, optional: env === 'DWLG' });
+        });
+      });
+      if (!suggestions.length) return toast('No new names to suggest.', 'info');
+
+      ENVS.forEach(env => {
+        const items = suggestions.filter(x => x.env === env);
+        if (!items.length) return;
+        const box = ov.querySelector(`#etJCL_${env}`);
+        appendEditJclSuggestions(box, items);
+        items.forEach(x => editSuggestedNames.set(editSuggestionKey(env, x.name), x));
+      });
+      refreshEditSuggestionBanner();
     });
 
     const done = () => ov.remove();
     ov.addEventListener('click', async e => {
       if (e.target === ov || e.target.dataset.a === 'cancel') { done(); return; }
+      if (e.target.closest('[data-accept-all-edit-jcl-warnings]')) {
+        if (compRO) return;
+        const items = ENVS.flatMap(env => parseEditJclBox(env).map(item => ({ ...item, type: 'JCL', env })));
+        jclEnvironmentWarningGroups(items)
+          .filter(warning => !editDismissedNameWarnings.has(warning.key))
+          .forEach(warning => {
+            const corrected = correctJclNameForEnv(warning.name, warning.env);
+            if (corrected) correctEditJclName(warning.env, warning.name, corrected);
+            editDismissedNameWarnings.delete(warning.key);
+          });
+        refreshEditSuggestionBanner();
+        return;
+      }
+      const acceptEditJclWarningBtn = e.target.closest('[data-accept-edit-jcl-warning]');
+      if (acceptEditJclWarningBtn) {
+        if (compRO) return;
+        const env = acceptEditJclWarningBtn.dataset.warningEnv;
+        const name = acceptEditJclWarningBtn.dataset.warningName;
+        const corrected = correctJclNameForEnv(name, env);
+        if (corrected && correctEditJclName(env, name, corrected)) {
+          editDismissedNameWarnings.delete(`${env}|${norm(name)}`);
+          refreshEditSuggestionBanner();
+        }
+        return;
+      }
+      const editNameWarningBtn = e.target.closest('[data-dismiss-edit-name-warning]');
+      if (editNameWarningBtn) {
+        editDismissedNameWarnings.add(editNameWarningBtn.dataset.warningKey);
+        refreshEditSuggestionBanner();
+        return;
+      }
+      if (e.target.closest('[data-dismiss-edit-warning]')) {
+        editSuggestedNames.forEach((_, key) => {
+          if (!editApprovedNames.has(key)) editDismissedWarnings.add(key);
+        });
+        refreshEditSuggestionBanner();
+        return;
+      }
+      const removeSuggestionBtn = e.target.closest('[data-dismiss-edit-suggestion]');
+      if (removeSuggestionBtn) {
+        const env = removeSuggestionBtn.dataset.suggestionEnv;
+        const name = removeSuggestionBtn.dataset.suggestionName;
+        const key = editSuggestionKey(env, name);
+        editDismissedSuggestions.add(key);
+        editSuggestedNames.delete(key);
+        editApprovedNames.delete(key);
+        removeEditJclSuggestion(env, name);
+        refreshEditSuggestionBanner();
+        return;
+      }
+      if (e.target.closest('[data-approve-edit-suggestions]')) {
+        editSuggestedNames.forEach((_, key) => editApprovedNames.add(key));
+        refreshEditSuggestionBanner();
+        return;
+      }
       if (e.target.dataset.a === 'save') {
         const newName = ov.querySelector('#etName').value.trim();
         const newDesc = ov.querySelector('#etDesc').value.trim();
@@ -2136,6 +2964,19 @@
         const newStatus = ov.querySelector('#etStatus').value;
         if (!newName || !newUser) return toast('Task name and owner are required.', 'err');
 
+        const pendingSuggestions = [...editSuggestedNames.keys()].filter(key => !editApprovedNames.has(key));
+        if (pendingSuggestions.length) {
+          const approved = await confirmBox(
+            'Approve suggested names?',
+            `${pendingSuggestions.length} suggested names are not approved yet. Approve them and save?`,
+            '',
+            'Approve and save',
+            'Go back'
+          );
+          if (!approved) return;
+          pendingSuggestions.forEach(key => editApprovedNames.add(key));
+        }
+
         if (newStatus !== t.status) {
           const ok = await changeTaskStatus(t.id, newStatus, true);
           if (!ok) return;
@@ -2143,21 +2984,26 @@
 
         // Sync components if editable
         if (!compRO) {
-          const parseBox = (id, upper = true) => {
+          const parseTaggedBox = (id, upper = true, allowNew = true) => {
+            let isNew = false;
             const seen = new Set(), out = [];
-            ov.querySelector(id).value.split(/[\n\r]+/).map(x => x.trim()).filter(Boolean).forEach(x => {
-              const v = upper ? x.toUpperCase() : x;
-              if (!seen.has(v.toLowerCase())) { seen.add(v.toLowerCase()); out.push(v); }
+            ov.querySelector(id).value.split(/[\n\r]+/).forEach(raw => {
+              const line = raw.trim();
+              if (!line) return;
+              if (line.toLowerCase() === '#new') { isNew = allowNew; return; }
+              const name = upper ? line.toUpperCase() : line;
+              const key = name.toLowerCase();
+              if (!seen.has(key)) { seen.add(key); out.push({ name, isNew }); }
             });
             return out;
           };
           const desired = [
-            ...parseBox('#etCOBOL').map(n => ({ type: 'COBOL', env: '', name: n })),
-            ...parseBox('#etCOPYBOOK').map(n => ({ type: 'COPYBOOK', env: '', name: n })),
-            ...parseBox('#etTABLE').map(n => ({ type: 'TABLE', env: '', name: n })),
-            ...ENVS.flatMap(env => parseBox(`#etJCL_${env}`).map(n => ({ type: 'JCL', env, name: n }))),
-            ...parseBox('#etFILES', false).map(n => ({ type: 'FILES', env: '', name: n })),
-            ...parseBox('#etCOMPILE').map(n => ({ type: 'COMPILE', env: '', name: n }))
+            ...parseTaggedBox('#etCOBOL').map(x => ({ type: 'COBOL', env: '', ...x })),
+            ...parseTaggedBox('#etCOPYBOOK').map(x => ({ type: 'COPYBOOK', env: '', ...x })),
+            ...parseTaggedBox('#etTABLE').map(x => ({ type: 'TABLE', env: '', ...x })),
+            ...ENVS.flatMap(env => parseEditJclBox(env).map(x => ({ type: 'JCL', env, name: x.name, isNew: x.isNew }))),
+            ...parseTaggedBox('#etFILES', false).map(x => ({ type: 'FILES', env: '', ...x })),
+            ...parseTaggedBox('#etCOMPILE', true, false).map(x => ({ type: 'COMPILE', env: '', ...x }))
           ];
           const toRemove = comps.filter(c => !desired.some(d => d.type === c.type && d.env === c.env && norm(d.name) === norm(c.name)));
           for (const rm of toRemove) {
@@ -2175,8 +3021,15 @@
               state.components = state.components.filter(c => !rmIds.has(c.id));
               const keep = compsOfTask(t.id);
               desired.forEach(d => {
-                if (!keep.some(c => c.type === d.type && c.env === d.env && norm(c.name) === norm(d.name))) {
-                  state.components.push({ id: nextCompId(), taskId: t.id, type: d.type, env: d.env, name: d.name, isNew: false, done: false, notes: '', added: nowStr(), updated: nowStr() });
+                const existing = keep.find(c => c.type === d.type && c.env === d.env && norm(c.name) === norm(d.name));
+                if (existing) {
+                  const isNew = Boolean(d.isNew);
+                  if (Boolean(existing.isNew) !== isNew) {
+                    existing.isNew = isNew;
+                    existing.updated = nowStr();
+                  }
+                } else {
+                  state.components.push({ id: nextCompId(), taskId: t.id, type: d.type, env: d.env, name: d.name, isNew: Boolean(d.isNew), done: false, notes: '', added: nowStr(), updated: nowStr() });
                 }
               });
             });
@@ -2193,6 +3046,53 @@
         }
       }
     });
+  }
+
+  async function openDeleteComponentConfirmation(compId) {
+    const component = findComp(compId);
+    const task = component && findTask(component.taskId);
+    if (!component || !task) return;
+    const release = relOfTask(task);
+    const blocked = release ? relBlockedMsg(release, 'changes') : 'Task release could not be found.';
+    if (blocked) return alertBox('Read-only', blocked);
+
+    const details = [
+      String(component.notes || '').trim() ? 'its change notes' : '',
+      component.done ? 'its completion tick' : ''
+    ].filter(Boolean);
+    const extra = details.length ? ` This will also remove ${details.join(' and ')}.` : '';
+    const label = `${TYPE_LABEL[component.type] || component.type}${component.env ? ` (${component.env})` : ''} ${component.name}`;
+    const confirmed = await confirmBox(
+      'Delete component?',
+      `Delete ${label}?${extra}`,
+      '',
+      'Delete',
+      'Cancel',
+      true
+    );
+    if (!confirmed) return;
+
+    try {
+      await commit(() => {
+        const current = findComp(compId);
+        const currentTask = current && findTask(current.taskId);
+        if (!current || !currentTask) throw new Error('This component is no longer available.');
+        const currentRelease = relOfTask(currentTask);
+        const currentBlock = currentRelease ? relBlockedMsg(currentRelease, 'changes') : 'Task release could not be found.';
+        if (currentBlock) throw new Error(currentBlock);
+        state.components = state.components.filter(c => norm(c.id) !== norm(compId));
+        currentTask.updated = nowStr();
+      });
+      if (norm(F_compId) === norm(compId)) {
+        F_compId = null;
+        F_editCompNotes = false;
+        location.hash = '';
+      }
+      renderAll();
+      toast(`${label} deleted.`, 'ok');
+    } catch (err) {
+      alertBox('Could not delete component', err.message);
+    }
   }
 
   /* ================= STATUS & RELEASE ACTIONS ================= */
@@ -2270,7 +3170,7 @@
     if (!targetRels.length) return alertBox('No open releases', 'Reopen or create a release before copying a task.');
 
     const ov = modal(`
-      <h3>📄 Copy Task #${esc(src.id)}</h3>
+      <h3>${COPY_ICON}Copy Task #${esc(src.id)}</h3>
       <label for="cpId">New Task Number *</label>
       <input id="cpId" type="text" placeholder="e.g. ${esc(src.id)}A">
       <label for="cpRel">Target Release</label>
@@ -2295,8 +3195,8 @@
         <label><input type="checkbox" data-co="ticks"> Tick marks</label>
       </div>
       <div class="dact">
-        <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
-        <button type="button" class="btn" data-a="save">Copy task</button>
+        ${renderButton({ className: 'btn ghost', text: 'Cancel', attrs: { 'data-a': 'cancel' } })}
+        ${renderButton({ text: 'Copy task', attrs: { 'data-a': 'save' } })}
       </div>
     `);
     const relSel = ov.querySelector('#cpRel');
@@ -2324,13 +3224,18 @@
 
         try {
           const imgMap = new Map();
-          if (copyImgs && storageMode === 'server') {
+          if (copyImgs) {
             const srcImgs = state.images.filter(i => norm(i.taskId) === norm(src.id) && !i.deleted);
             for (const si of srcImgs) {
               try {
-                const resp = await fetch(`/api/images/${encodeURIComponent(si.fileName)}`);
-                if (!resp.ok) continue;
-                const saved = await saveImagePng(newId, await resp.blob());
+                let blob;
+                if (storageMode === 'server') {
+                  const resp = await fetch(`/api/images/${encodeURIComponent(si.fileName)}`);
+                  if (!resp.ok) continue;
+                  blob = await resp.blob();
+                } else blob = (await kvGet(`screenshot:${si.id}`)) || bundledScreenshotBlob(si.id, si.fileName);
+                if (!blob) continue;
+                const saved = await saveImagePng(newId, blob);
                 imgMap.set(si.id, { saved, where: si.where });
               } catch {}
             }
@@ -2470,10 +3375,15 @@
       const id = img.dataset.imgId;
       const rec = state.images.find(x => norm(x.id) === norm(id));
       if (!rec) throw new Error(`Screenshot ${id} is not registered.`);
-      if (storageMode !== 'server') throw new Error(`Screenshot ${id} is unavailable outside server storage.`);
-      const res = await fetch(`/api/images/${encodeURIComponent(rec.fileName)}`);
-      if (!res.ok) throw new Error(`Could not load screenshot ${id} (HTTP ${res.status}).`);
-      const blob = await res.blob();
+      let blob;
+      if (storageMode === 'server') {
+        const res = await fetch(`/api/images/${encodeURIComponent(rec.fileName)}`);
+        if (!res.ok) throw new Error(`Could not load screenshot ${id} (HTTP ${res.status}).`);
+        blob = await res.blob();
+      } else {
+        blob = (await kvGet(`screenshot:${id}`)) || bundledScreenshotBlob(id, rec.fileName);
+        if (!blob) throw new Error(`Screenshot ${id} is not stored in this browser.`);
+      }
       const dataUri = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error(`Could not encode screenshot ${id}.`));
@@ -2548,9 +3458,9 @@
       <header class="task-export-toolbar">
         <div><h2>Export task #${esc(t.id)}</h2><p>${esc(t.name || '(no name)')}</p></div>
         <div class="task-export-actions">
-          <button type="button" class="btn ghost sm" data-export-copy>📋 Copy</button>
+          ${renderButton({ className: 'btn ghost sm', icon: COPY_ICON, text: 'Copy', attrs: { 'data-export-copy': true } })}
           <button type="button" class="btn sm" data-export-pdf>Save as PDF</button>
-          <button type="button" class="btn ghost sm" data-export-onenote>📓 Export to OneNote</button>
+          ${renderButton({ className: 'btn ghost sm', icon: EXPORT_ICON, text: 'Export to OneNote', attrs: { 'data-export-onenote': true } })}
           <button type="button" class="btn ghost sm task-export-fullscreen" data-export-fullscreen title="Full screen" aria-label="Full screen">${FULLSCREEN_ICON}</button>
           <button type="button" class="btn ghost sm" data-export-close>Close</button>
         </div>
@@ -2712,7 +3622,7 @@
                 const p = taskProgress(t);
                 return `<li><div><b>#${esc(t.id)}</b> ${esc(t.name || t.desc || '(no name)')}</div><div class="rpt-board-meta">${esc(t.user || '—')} · ${p.total ? `${p.pct}% (${p.done}/${p.total})` : 'No components'}</div></li>`;
               }).join('')}</ul>`
-            : `<div class="none" style="padding:10px">No tasks</div>`}
+            : `<div class="none padded">No tasks</div>`}
         </div>`;
       }).join('');
       out.dataset.copyAll = lines.join('\n').trim();
@@ -2777,7 +3687,7 @@
     if (!groups.length) { out.innerHTML = `<div class="none">No components for this selection.</div>`; out.dataset.copyAll = ''; return; }
     out.dataset.copyAll = groups.map(g => `${g.title}\n${g.names.join('\n')}`).join('\n\n');
     out.innerHTML = groups.map(g => `<div class="rpt-group">
-      <div class="rpt-group-head"><span>${esc(g.title)}</span><button type="button" class="btn ghost sm" data-copy-names="${esc(g.names.join('\n'))}">Copy</button></div>
+      <div class="rpt-group-head"><span>${esc(g.title)}</span>${renderButton({ className: 'btn ghost sm', text: 'Copy', attrs: { 'data-copy-names': g.names.join('\n') } })}</div>
       <pre class="rpt-group-body">${esc(g.names.join('\n'))}</pre>
     </div>`).join('');
   }
@@ -2822,13 +3732,19 @@
   function openSettings() {
     const ov = modal(`
       <h3>⚙ Settings</h3>
-      <label class="opt"><input type="checkbox" id="stConfirm" ${confirmStatus ? 'checked' : ''}><span>Ask for confirmation before changing task status</span></label>
-      ${FEATURES.oneNoteExport ? `<label class="opt"><input type="checkbox" id="stOneNote" ${showTaskExport ? 'checked' : ''}><span>Show task export button on task page</span></label>` : ''}
-      <div class="dact"><button type="button" class="btn" data-a="close">Done</button></div>
+      ${checkboxOption('stConfirm', 'Ask for confirmation before changing task status', confirmStatus)}
+      ${FEATURES.oneNoteExport ? checkboxOption('stOneNote', 'Show task export button on task page', showTaskExport) : ''}
+      ${checkboxOption('stShowWarnings', 'Show warning', showWarnings)}
+      ${checkboxOption('stShowAcceptWarningChanges', 'Show accept warning changes', showAcceptWarningChanges)}
+      ${checkboxOption('stShowSuggestions', 'Show suggestions', showSuggestions)}
+      <div class="dact">${renderButton({ text: 'Done', attrs: { 'data-a': 'close' } })}</div>
     `);
-    ov.querySelector('#stConfirm').addEventListener('change', e => { confirmStatus = e.target.checked; lsSet(LS_CONFIRM, confirmStatus ? '1' : '0'); });
+    bindLocalToggle(ov.querySelector('#stConfirm'), LS_CONFIRM, value => { confirmStatus = value; });
     const onEl = ov.querySelector('#stOneNote');
-    if (onEl) onEl.addEventListener('change', e => { showTaskExport = e.target.checked; lsSet(LS_ONENOTE, showTaskExport ? '1' : '0'); renderMain(); });
+    if (onEl) bindLocalToggle(onEl, LS_ONENOTE, value => { showTaskExport = value; renderMain(); });
+    bindLocalToggle(ov.querySelector('#stShowWarnings'), LS_SHOW_WARNINGS, value => { showWarnings = value; });
+    bindLocalToggle(ov.querySelector('#stShowAcceptWarningChanges'), LS_SHOW_ACCEPT_WARNING_CHANGES, value => { showAcceptWarningChanges = value; });
+    bindLocalToggle(ov.querySelector('#stShowSuggestions'), LS_SHOW_SUGGESTIONS, value => { showSuggestions = value; });
     ov.addEventListener('click', e => { if (e.target === ov || e.target.dataset.a === 'close') ov.remove(); });
   }
 
@@ -2998,6 +3914,11 @@
       taskIdClickTimer = null;
       const deleteTaskBtn = e.target.closest('[data-delete-task]');
       if (deleteTaskBtn) { openDeleteTaskConfirmation(deleteTaskBtn.dataset.deleteTask); return; }
+      const deleteComponentBtn = e.target.closest('[data-delete-component]');
+      if (deleteComponentBtn) {
+        await openDeleteComponentConfirmation(deleteComponentBtn.dataset.deleteComponent);
+        return;
+      }
 
       const clashBtn = e.target.closest('[data-clash-msg]');
       if (clashBtn) {
@@ -3247,12 +4168,15 @@
     initTheme();
     const v = lsGet(LS_VIEW);
     if (['list', 'board', 'table'].includes(v)) view = v;
-    confirmStatus = lsGet(LS_CONFIRM) !== '0';
-    showTaskExport = lsGet(LS_ONENOTE) === '1';
+    confirmStatus = readLocalToggle(LS_CONFIRM, true);
+    showTaskExport = readLocalToggle(LS_ONENOTE, false);
+    showWarnings = readLocalToggle(LS_SHOW_WARNINGS, true);
+    showAcceptWarningChanges = readLocalToggle(LS_SHOW_ACCEPT_WARNING_CHANGES, true);
+    showSuggestions = readLocalToggle(LS_SHOW_SUGGESTIONS, true);
 
     bindEvents();
     serverInfo = await probeLocalServer();
-    const savedHandle = hasFS ? await kvGet('handle') : null;
+    const savedHandle = hasFS && !serverInfo ? await kvGet('handle') : null;
     if (savedHandle) {
       storageMode = 'fs';
       handle = savedHandle;
