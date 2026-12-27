@@ -67,6 +67,7 @@
   const LS_SHOW_WARNINGS = 'releaseTracker.showWarnings';
   const LS_SHOW_ACCEPT_WARNING_CHANGES = 'releaseTracker.showAcceptWarningChanges';
   const LS_SHOW_SUGGESTIONS = 'releaseTracker.showSuggestions';
+  const LS_APPROVE_SELECTED = 'releaseTracker.approveSelected';
 
   const MSG = {
     addUpcoming: 'Upcoming release can only have tasks, not changes. Set the release to In Progress to add changes.',
@@ -127,6 +128,7 @@
   let showWarnings = true;
   let showAcceptWarningChanges = true;
   let showSuggestions = true;
+  let showApproveSelected = false;
   let drawerOpen = false;
   let commitQueue = Promise.resolve();
   let autosaveTimer = null;
@@ -2339,7 +2341,7 @@
             })
             : '';
           h += renderWarningRow(
-            `<b>${esc(warning.env)} · ${esc(warning.name)}</b> — ${warning.messages.map(esc).join(' ')}`,
+            `<b>${esc(warning.env)} · ${corrected ? `Use ${esc(corrected)}` : esc(warning.name)}</b> — ${warning.messages.map(esc).join(' ')}`,
             acceptButton,
             renderDismissButton({
               attrs: { 'data-dismiss-jcl-warning': true, 'data-warning-key': warning.key },
@@ -2719,6 +2721,9 @@
     const editDismissedSuggestions = new Set();
     const editDismissedWarnings = new Set();
     const editDismissedNameWarnings = new Set();
+    const editAcceptedNameWarnings = new Map();
+    const editNameWarningOrder = new Map();
+    let nextEditNameWarningOrder = 0;
     const editSuggestionKey = (env, name) => `${env}|${norm(name)}`;
     const parseJclBoxLine = line => {
       const clean = String(line || '').trim();
@@ -2800,22 +2805,54 @@
           notEnvironmentCorrection: true
         }))
       ];
+      nameWarnings.forEach(warning => {
+        if (!editNameWarningOrder.has(warning.key)) {
+          editNameWarningOrder.set(warning.key, nextEditNameWarningOrder++);
+        }
+      });
+      editAcceptedNameWarnings.forEach((warning, key) => {
+        const names = parseEditJclBox(warning.env).map(item => norm(item.name));
+        if (names.includes(norm(warning.name)) || !names.includes(norm(warning.correctedName))) {
+          editAcceptedNameWarnings.delete(key);
+        }
+      });
+      const warningsByKey = new Map(nameWarnings.map(warning => [
+        warning.key,
+        { ...warning, order: editNameWarningOrder.get(warning.key) }
+      ]));
+      editAcceptedNameWarnings.forEach(warning => {
+        if (!warningsByKey.has(warning.key)) {
+          warningsByKey.set(warning.key, {
+            ...warning,
+            accepted: true,
+            order: editNameWarningOrder.get(warning.key) ?? nextEditNameWarningOrder++
+          });
+        }
+      });
       const visibleNameWarnings = showWarnings
-        ? nameWarnings.filter(warning => !editDismissedNameWarnings.has(warning.key))
+        ? [...warningsByKey.values()]
+          .sort((a, b) => a.order - b.order)
+          .filter(warning => !editDismissedNameWarnings.has(warning.key))
         : [];
       let bannerHtml = visibleNameWarnings.map(warning => {
         const corrected = warning.notEnvironmentCorrection ? null : correctJclNameForEnv(warning.name, warning.env);
+        const recommendedName = warning.correctedName || corrected;
         const canCorrect = Boolean(corrected) && !compRO;
-        const acceptButton = showAcceptWarningChanges && !warning.notEnvironmentCorrection
-          ? renderAcceptButton({
-            attrs: { 'data-accept-edit-jcl-warning': true, 'data-warning-env': warning.env, 'data-warning-name': warning.name },
-            title: compRO ? 'Changes are read-only in this release' : canCorrect ? 'Correct this JCL name' : 'This name cannot be safely corrected automatically',
-            ariaLabel: `Correct ${warning.name} for ${warning.env}`,
-            disabled: !canCorrect
+        const acceptButton = warning.accepted
+          ? renderSuggestionAcceptButton({
+            accepted: true,
+            ariaLabel: `Accepted correction for ${warning.name} in ${warning.env}`
           })
-          : '';
+          : showAcceptWarningChanges && !warning.notEnvironmentCorrection
+            ? renderAcceptButton({
+              attrs: { 'data-accept-edit-jcl-warning': true, 'data-warning-env': warning.env, 'data-warning-name': warning.name },
+              title: compRO ? 'Changes are read-only in this release' : canCorrect ? 'Correct this JCL name' : 'This name cannot be safely corrected automatically',
+              ariaLabel: `Correct ${warning.name} for ${warning.env}`,
+              disabled: !canCorrect
+            })
+            : '';
         return renderWarningRow(
-          `<b>${esc(warning.env)} · ${esc(warning.name)}</b> — ${warning.messages.map(esc).join(' ')}`,
+          `<b>${esc(warning.env)} · ${recommendedName ? `Use ${esc(recommendedName)}` : esc(warning.name)}</b> — ${warning.messages.map(esc).join(' ')}`,
           acceptButton,
           renderDismissButton({
             attrs: { 'data-dismiss-edit-name-warning': true, 'data-warning-key': warning.key },
@@ -2835,7 +2872,6 @@
           ? `<div class="suggestion-hint"><span>Review suggested names. Accept to add them, or reject to ignore them.</span>
             ${renderDismissButton({ attrs: { 'data-dismiss-edit-warning': true }, ariaLabel: 'Dismiss suggestion warning' })}</div>`
           : '';
-        const hasApprovedSuggestions = allSuggestions.some(([key]) => editApprovedNames.has(key));
         bannerHtml += `${suggestionWarning}
         ${ENVS.map(env => {
           const items = allSuggestions.map(([, suggestion]) => suggestion).filter(x => x.env === env);
@@ -2850,8 +2886,15 @@
         <div class="edit-suggestion-actions">
           ${renderButton({ className: 'btn ghost sm', text: 'Accept all', attrs: { 'data-accept-all-edit-suggestions': true } })}
           ${renderButton({ className: 'btn ghost sm', text: 'Reject all', attrs: { 'data-reject-all-edit-suggestions': true } })}
-          ${renderButton({ className: 'btn ghost sm', text: 'Approve selected', attrs: { 'data-approve-selected-edit-suggestions': true, disabled: !hasApprovedSuggestions } })}
         </div>`;
+      }
+      const hasApprovedRows = editApprovedNames.size > 0 || editAcceptedNameWarnings.size > 0;
+      if (showApproveSelected && (allSuggestions.length || visibleNameWarnings.length)) {
+        bannerHtml += `<div class="edit-suggestion-actions">${renderButton({
+          className: 'btn ghost sm',
+          text: 'Approve selected',
+          attrs: { 'data-approve-selected-edit-suggestions': true, disabled: !hasApprovedRows }
+        })}</div>`;
       }
       banner.innerHTML = bannerHtml ? `<div class="edit-suggestions-panel">${bannerHtml}</div>` : '';
     };
@@ -2950,7 +2993,14 @@
           .filter(warning => !editDismissedNameWarnings.has(warning.key))
           .forEach(warning => {
             const corrected = correctJclNameForEnv(warning.name, warning.env);
-            if (corrected) correctEditJclName(warning.env, warning.name, corrected);
+            if (corrected && correctEditJclName(warning.env, warning.name, corrected) && showApproveSelected) {
+              editAcceptedNameWarnings.set(warning.key, {
+                ...warning,
+                correctedName: corrected,
+                order: editNameWarningOrder.get(warning.key),
+                accepted: true
+              });
+            }
             editDismissedNameWarnings.delete(warning.key);
           });
         refreshEditSuggestionBanner();
@@ -2963,7 +3013,19 @@
         const name = acceptEditJclWarningBtn.dataset.warningName;
         const corrected = correctJclNameForEnv(name, env);
         if (corrected && correctEditJclName(env, name, corrected)) {
-          editDismissedNameWarnings.delete(`${env}|${norm(name)}`);
+          const key = `${env}|${norm(name)}`;
+          editDismissedNameWarnings.delete(key);
+          if (showApproveSelected) {
+            editAcceptedNameWarnings.set(key, {
+              key,
+              env,
+              name,
+              messages: jclEnvironmentWarnings(name, env),
+              correctedName: corrected,
+              order: editNameWarningOrder.get(key),
+              accepted: true
+            });
+          }
           refreshEditSuggestionBanner();
         }
         return;
@@ -2971,6 +3033,7 @@
       const editNameWarningBtn = e.target.closest('[data-dismiss-edit-name-warning]');
       if (editNameWarningBtn) {
         editDismissedNameWarnings.add(editNameWarningBtn.dataset.warningKey);
+        editAcceptedNameWarnings.delete(editNameWarningBtn.dataset.warningKey);
         refreshEditSuggestionBanner();
         return;
       }
@@ -2992,7 +3055,13 @@
             appendEditJclSuggestions(ov.querySelector(`#etJCL_${suggestion.env}`), [suggestion]);
             editInsertedSuggestions.add(key);
           }
-          editApprovedNames.add(key);
+          if (showApproveSelected) {
+            editApprovedNames.add(key);
+          } else {
+            editSuggestedNames.delete(key);
+            editApprovedNames.delete(key);
+            editInsertedSuggestions.delete(key);
+          }
           refreshEditSuggestionBanner();
         }
         return;
@@ -3018,9 +3087,11 @@
           }
           editApprovedNames.add(key);
         });
-        editSuggestedNames.clear();
-        editApprovedNames.clear();
-        editInsertedSuggestions.clear();
+        if (!showApproveSelected) {
+          editSuggestedNames.clear();
+          editApprovedNames.clear();
+          editInsertedSuggestions.clear();
+        }
         refreshEditSuggestionBanner();
         return;
       }
@@ -3031,6 +3102,7 @@
           editApprovedNames.delete(key);
           editInsertedSuggestions.delete(key);
         });
+        editAcceptedNameWarnings.clear();
         refreshEditSuggestionBanner();
         return;
       }
@@ -3812,6 +3884,7 @@
       ${checkboxOption('stShowWarnings', 'Show warning', showWarnings)}
       ${checkboxOption('stShowAcceptWarningChanges', 'Show accept warning changes', showAcceptWarningChanges)}
       ${checkboxOption('stShowSuggestions', 'Show suggestions', showSuggestions)}
+      ${checkboxOption('stApproveSelected', 'Show Approve selected in Edit Task', showApproveSelected)}
       <div class="dact">${renderButton({ text: 'Done', attrs: { 'data-a': 'close' } })}</div>
     `);
     bindLocalToggle(ov.querySelector('#stConfirm'), LS_CONFIRM, value => { confirmStatus = value; });
@@ -3820,6 +3893,7 @@
     bindLocalToggle(ov.querySelector('#stShowWarnings'), LS_SHOW_WARNINGS, value => { showWarnings = value; });
     bindLocalToggle(ov.querySelector('#stShowAcceptWarningChanges'), LS_SHOW_ACCEPT_WARNING_CHANGES, value => { showAcceptWarningChanges = value; });
     bindLocalToggle(ov.querySelector('#stShowSuggestions'), LS_SHOW_SUGGESTIONS, value => { showSuggestions = value; });
+    bindLocalToggle(ov.querySelector('#stApproveSelected'), LS_APPROVE_SELECTED, value => { showApproveSelected = value; });
     ov.addEventListener('click', e => { if (e.target === ov || e.target.dataset.a === 'close') ov.remove(); });
   }
 
@@ -4248,6 +4322,7 @@
     showWarnings = readLocalToggle(LS_SHOW_WARNINGS, true);
     showAcceptWarningChanges = readLocalToggle(LS_SHOW_ACCEPT_WARNING_CHANGES, true);
     showSuggestions = readLocalToggle(LS_SHOW_SUGGESTIONS, true);
+    showApproveSelected = readLocalToggle(LS_APPROVE_SELECTED, false);
 
     bindEvents();
     serverInfo = await probeLocalServer();
