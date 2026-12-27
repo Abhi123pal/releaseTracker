@@ -710,9 +710,10 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
 .suggestion-row code{font-size:11px}
 .suggestion-row span{color:var(--muted)}
 .suggestion-row small{color:#b45309}
+.suggestion-actions{display:inline-flex;align-items:center;gap:2px;margin-left:auto}
 .suggestion-dismiss{
   display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;
-  margin-left:auto;padding:2px;color:var(--muted);background:transparent;
+  padding:2px;color:var(--muted);background:transparent;
   border:1px solid transparent;border-radius:6px;
 }
 .suggestion-dismiss:hover{color:var(--bad);background:var(--bad-soft);border-color:var(--bad)}
@@ -724,9 +725,16 @@ textarea{resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular
 .warning-accept:hover:not(:disabled){color:var(--brand-dark);background:var(--surface-2);border-color:var(--brand-ring)}
 .warning-accept:disabled{opacity:.4;cursor:not-allowed}
 .warning-accept svg{display:block;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.suggestion-accept.accepted:disabled{color:var(--ok);background:var(--ok-soft);border-color:var(--ok-line);opacity:1}
 .suggestion-hint .suggestion-dismiss{color:inherit}
 .suggestion-hint .suggestion-dismiss:hover{color:var(--bad)}
+.edit-suggestions-panel{
+  margin:8px 0 12px;padding:9px 11px;
+  background:var(--surface-2);border:1px solid var(--line);border-radius:9px;
+}
 .edit-suggestion-env{margin-top:8px}
+.edit-suggestion-env .suggestion-row{padding-bottom:6px}
+.edit-suggestion-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}
 #editSuggestionBanner{margin-top:10px}
 
 /* Report tab */

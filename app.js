@@ -468,11 +468,21 @@
     });
   }
 
-  function renderAcceptButton({ attrs = {}, title = 'Correct this JCL name', ariaLabel = title, disabled = false } = {}) {
+  function renderAcceptButton({ attrs = {}, title = 'Correct this JCL name', ariaLabel = title, disabled = false, className = 'warning-accept' } = {}) {
     return renderButton({
       icon: ACCEPT_ICON,
-      className: 'warning-accept',
+      className,
       attrs: { ...attrs, title, 'aria-label': ariaLabel, disabled }
+    });
+  }
+
+  function renderSuggestionAcceptButton({ attrs = {}, accepted = false, ariaLabel = 'Accept this suggestion' } = {}) {
+    return renderAcceptButton({
+      attrs,
+      className: `warning-accept suggestion-accept${accepted ? ' accepted' : ''}`,
+      title: accepted ? 'Suggestion accepted' : 'Accept this suggestion',
+      ariaLabel: accepted ? `Accepted: ${ariaLabel}` : ariaLabel,
+      disabled: accepted
     });
   }
 
@@ -2406,9 +2416,18 @@
           ENVS.forEach(env => {
             const envSuggestions = available.filter(x => x.env === env);
             if (!envSuggestions.length) return;
-            h += `<div class="suggestion-env"><b>${env}</b>${envSuggestions.map(x =>
-              `<div class="suggestion-row"><code>${esc(x.name)}</code><span>${esc(x.label)}</span>${x.optional ? '<small>optional – not every job exists in DWLG</small>' : ''}${x.isNew ? '<small>Create new JCL</small>' : ''}${renderDismissButton({ attrs: { 'data-dismiss-add-suggestion': true, 'data-suggestion-env': x.env, 'data-suggestion-name': x.name }, title: 'Ignore this suggestion', ariaLabel: `Ignore suggestion ${x.name}` })}</div>`
-            ).join('')}</div>`;
+            h += `<div class="suggestion-env"><b>${env}</b>${envSuggestions.map(x => {
+              const acceptButton = renderSuggestionAcceptButton({
+                attrs: { 'data-accept-add-suggestion': true, 'data-suggestion-env': x.env, 'data-suggestion-name': x.name },
+                ariaLabel: `Accept suggestion ${x.name}`
+              });
+              const dismissButton = renderDismissButton({
+                attrs: { 'data-dismiss-add-suggestion': true, 'data-suggestion-env': x.env, 'data-suggestion-name': x.name },
+                title: 'Ignore this suggestion',
+                ariaLabel: `Ignore suggestion ${x.name}`
+              });
+              return `<div class="suggestion-row"><code>${esc(x.name)}</code><span>${esc(x.label)}</span>${x.optional ? '<small>optional – not every job exists in DWLG</small>' : ''}${x.isNew ? '<small>Create new JCL</small>' : ''}<span class="suggestion-actions">${acceptButton}${dismissButton}</span></div>`;
+            }).join('')}</div>`;
           });
           h += renderButton({ className: 'btn ghost sm', text: 'Add all to the box', attrs: { 'data-add-all-suggestions': true } });
         } else {
@@ -2486,6 +2505,29 @@
       updatePreviewAndGhost();
     }));
 
+    const insertSuggestionsIntoInput = (suggestions, approve = false) => {
+      const chunks = [];
+      ENVS.forEach(env => {
+        const list = suggestions.filter(suggestion => suggestion.env === env);
+        if (!list.length) return;
+        const ordinary = list.filter(suggestion => !suggestion.isNew);
+        const newlyCreated = list.filter(suggestion => suggestion.isNew);
+        chunks.push(`#${env}${ordinary.length ? `\n${ordinary.map(suggestion => suggestion.name).join('\n')}` : ''}${newlyCreated.length ? `\n#new\n${newlyCreated.map(suggestion => suggestion.name).join('\n')}` : ''}`);
+        list.forEach(suggestion => {
+          const key = suggestionKey(env, suggestion.name);
+          suggestedNames.set(key, suggestion);
+          if (approve) approvedNames.add(key);
+        });
+      });
+      if (!chunks.length) return;
+      const addition = chunks.join('\n');
+      inp.value = `${inp.value.trimEnd()}${inp.value.trim() ? '\n' : ''}${addition}\n`;
+      inp.selectionStart = inp.selectionEnd = inp.value.length;
+      ghostInsertedNew = false;
+      inp.focus();
+      updatePreviewAndGhost();
+    };
+
     prev.addEventListener('click', e => {
       if (e.target.closest('[data-accept-all-jcl-warnings]')) {
         const warnings = jclEnvironmentWarningGroups(parseTagInput(inp.value).items)
@@ -2529,6 +2571,16 @@
         updatePreviewAndGhost();
         return;
       }
+      const acceptSuggestionBtn = e.target.closest('[data-accept-add-suggestion]');
+      if (acceptSuggestionBtn) {
+        const env = acceptSuggestionBtn.dataset.suggestionEnv;
+        const name = acceptSuggestionBtn.dataset.suggestionName;
+        const parsed = parseTagInput(inp.value);
+        const suggestion = ENVS.flatMap(suggestionEnv => getJclSuggestions(suggestionEnv, parsed.items))
+          .find(item => item.env === env && norm(item.name) === norm(name));
+        if (suggestion) insertSuggestionsIntoInput([suggestion], true);
+        return;
+      }
       const removeSuggestionBtn = e.target.closest('[data-dismiss-add-suggestion]');
       if (removeSuggestionBtn) {
         const env = removeSuggestionBtn.dataset.suggestionEnv;
@@ -2550,22 +2602,7 @@
       if (e.target.closest('[data-add-all-suggestions]')) {
         const parsed = parseTagInput(inp.value);
         const available = ENVS.flatMap(env => getJclSuggestions(env, parsed.items));
-        if (!available.length) return;
-        const chunks = [];
-        ENVS.forEach(env => {
-          const list = available.filter(x => x.env === env);
-          if (!list.length) return;
-          const ordinary = list.filter(x => !x.isNew);
-          const newlyCreated = list.filter(x => x.isNew);
-          chunks.push(`#${env}${ordinary.length ? `\n${ordinary.map(x => x.name).join('\n')}` : ''}${newlyCreated.length ? `\n#new\n${newlyCreated.map(x => x.name).join('\n')}` : ''}`);
-          list.forEach(x => suggestedNames.set(suggestionKey(env, x.name), x));
-        });
-        const addition = chunks.join('\n');
-        inp.value = `${inp.value.trimEnd()}${inp.value.trim() ? '\n' : ''}${addition}\n`;
-        inp.selectionStart = inp.selectionEnd = inp.value.length;
-        ghostInsertedNew = false;
-        inp.focus();
-        updatePreviewAndGhost();
+        insertSuggestionsIntoInput(available);
       }
     });
 
@@ -2678,6 +2715,7 @@
 
     const editSuggestedNames = new Map();
     const editApprovedNames = new Set();
+    const editInsertedSuggestions = new Set();
     const editDismissedSuggestions = new Set();
     const editDismissedWarnings = new Set();
     const editDismissedNameWarnings = new Set();
@@ -2720,14 +2758,11 @@
     };
     const removeEditJclSuggestion = (env, name) => {
       const box = ov.querySelector(`#etJCL_${env}`);
-      let removed = false;
       box.value = box.value.split(/\r?\n/).filter(line => {
         if (line.trim().toLowerCase() === '#new') return true;
         if (norm(parseJclBoxLine(line).name) !== norm(name)) return true;
-        removed = true;
         return false;
       }).join('\n');
-      if (removed) box.dispatchEvent(new Event('input', { bubbles: true }));
     };
     const correctEditJclName = (env, oldName, correctedName) => {
       const box = ov.querySelector(`#etJCL_${env}`);
@@ -2741,14 +2776,14 @@
       return changed;
     };
     const refreshEditSuggestionBanner = () => {
-      for (const [key, suggestion] of editSuggestedNames) {
-        const lines = ov.querySelector(`#etJCL_${suggestion.env}`).value.split(/[\n\r]+/)
-          .map(parseJclBoxLine).map(x => norm(x.name));
-        if (!lines.includes(norm(suggestion.name))) {
-          editSuggestedNames.delete(key);
+      editSuggestedNames.forEach((suggestion, key) => {
+        if (!editApprovedNames.has(key) || !editInsertedSuggestions.has(key)) return;
+        const isPresent = parseEditJclBox(suggestion.env).some(item => norm(item.name) === norm(suggestion.name));
+        if (!isPresent) {
           editApprovedNames.delete(key);
+          editInsertedSuggestions.delete(key);
         }
-      }
+      });
       const allSuggestions = showSuggestions ? [...editSuggestedNames.entries()] : [];
       const pending = allSuggestions.filter(([key]) => !editApprovedNames.has(key));
       const banner = ov.querySelector('#editSuggestionBanner');
@@ -2797,19 +2832,28 @@
       }
       if (allSuggestions.length) {
         const suggestionWarning = showWarnings && pending.some(([key]) => !editDismissedWarnings.has(key))
-          ? `<div class="suggestion-hint"><span>Suggested names — please check them, then press “Approve”.</span>
+          ? `<div class="suggestion-hint"><span>Review suggested names. Accept to add them, or reject to ignore them.</span>
             ${renderDismissButton({ attrs: { 'data-dismiss-edit-warning': true }, ariaLabel: 'Dismiss suggestion warning' })}</div>`
           : '';
+        const hasApprovedSuggestions = allSuggestions.some(([key]) => editApprovedNames.has(key));
         bannerHtml += `${suggestionWarning}
         ${ENVS.map(env => {
           const items = allSuggestions.map(([, suggestion]) => suggestion).filter(x => x.env === env);
           return items.length ? `<div class="edit-suggestion-env"><b>${env}</b>${items.map(x =>
-            `<div class="suggestion-row"><code>${esc(x.name)}</code><span>${esc(x.label)}</span>${x.optional ? '<small>optional – not every job exists in DWLG</small>' : ''}${x.isNew ? '<small>Create new JCL</small>' : ''}${renderDismissButton({ attrs: { 'data-dismiss-edit-suggestion': true, 'data-suggestion-env': x.env, 'data-suggestion-name': x.name }, title: 'Remove suggested name', ariaLabel: `Remove suggested name ${x.name}` })}</div>`
+            `<div class="suggestion-row"><code>${esc(x.name)}</code><span>${esc(x.label)}</span>${x.optional ? '<small>optional – not every job exists in DWLG</small>' : ''}${x.isNew ? '<small>Create new JCL</small>' : ''}<span class="suggestion-actions">${renderSuggestionAcceptButton({
+              accepted: editApprovedNames.has(editSuggestionKey(x.env, x.name)),
+              attrs: { 'data-accept-edit-suggestion': true, 'data-suggestion-env': x.env, 'data-suggestion-name': x.name },
+              ariaLabel: `Accept suggestion ${x.name}`
+            })}${renderDismissButton({ attrs: { 'data-dismiss-edit-suggestion': true, 'data-suggestion-env': x.env, 'data-suggestion-name': x.name }, title: 'Reject suggestion', ariaLabel: `Reject suggestion ${x.name}` })}</span></div>`
           ).join('')}</div>` : '';
         }).join('')}
-        ${pending.length ? renderButton({ className: 'btn ghost sm', text: '✓ Approve suggested names', attrs: { 'data-approve-edit-suggestions': true } }) : ''}`;
+        <div class="edit-suggestion-actions">
+          ${renderButton({ className: 'btn ghost sm', text: 'Accept all', attrs: { 'data-accept-all-edit-suggestions': true } })}
+          ${renderButton({ className: 'btn ghost sm', text: 'Reject all', attrs: { 'data-reject-all-edit-suggestions': true } })}
+          ${renderButton({ className: 'btn ghost sm', text: 'Approve selected', attrs: { 'data-approve-selected-edit-suggestions': true, disabled: !hasApprovedSuggestions } })}
+        </div>`;
       }
-      banner.innerHTML = bannerHtml;
+      banner.innerHTML = bannerHtml ? `<div class="edit-suggestions-panel">${bannerHtml}</div>` : '';
     };
     ENVS.forEach(env => ov.querySelector(`#etJCL_${env}`).addEventListener('input', refreshEditSuggestionBanner));
     refreshEditSuggestionBanner();
@@ -2891,8 +2935,6 @@
       ENVS.forEach(env => {
         const items = suggestions.filter(x => x.env === env);
         if (!items.length) return;
-        const box = ov.querySelector(`#etJCL_${env}`);
-        appendEditJclSuggestions(box, items);
         items.forEach(x => editSuggestedNames.set(editSuggestionKey(env, x.name), x));
       });
       refreshEditSuggestionBanner();
@@ -2939,6 +2981,22 @@
         refreshEditSuggestionBanner();
         return;
       }
+      const acceptSuggestionBtn = e.target.closest('[data-accept-edit-suggestion]');
+      if (acceptSuggestionBtn) {
+        if (compRO) return;
+        const key = editSuggestionKey(acceptSuggestionBtn.dataset.suggestionEnv, acceptSuggestionBtn.dataset.suggestionName);
+        const suggestion = editSuggestedNames.get(key);
+        if (suggestion) {
+          const alreadyPresent = parseEditJclBox(suggestion.env).some(item => norm(item.name) === norm(suggestion.name));
+          if (!alreadyPresent) {
+            appendEditJclSuggestions(ov.querySelector(`#etJCL_${suggestion.env}`), [suggestion]);
+            editInsertedSuggestions.add(key);
+          }
+          editApprovedNames.add(key);
+          refreshEditSuggestionBanner();
+        }
+        return;
+      }
       const removeSuggestionBtn = e.target.closest('[data-dismiss-edit-suggestion]');
       if (removeSuggestionBtn) {
         const env = removeSuggestionBtn.dataset.suggestionEnv;
@@ -2947,12 +3005,42 @@
         editDismissedSuggestions.add(key);
         editSuggestedNames.delete(key);
         editApprovedNames.delete(key);
-        removeEditJclSuggestion(env, name);
+        if (editInsertedSuggestions.delete(key)) removeEditJclSuggestion(env, name);
         refreshEditSuggestionBanner();
         return;
       }
-      if (e.target.closest('[data-approve-edit-suggestions]')) {
-        editSuggestedNames.forEach((_, key) => editApprovedNames.add(key));
+      if (e.target.closest('[data-accept-all-edit-suggestions]')) {
+        editSuggestedNames.forEach((suggestion, key) => {
+          const alreadyPresent = parseEditJclBox(suggestion.env).some(item => norm(item.name) === norm(suggestion.name));
+          if (!alreadyPresent) {
+            appendEditJclSuggestions(ov.querySelector(`#etJCL_${suggestion.env}`), [suggestion]);
+            editInsertedSuggestions.add(key);
+          }
+          editApprovedNames.add(key);
+        });
+        editSuggestedNames.clear();
+        editApprovedNames.clear();
+        editInsertedSuggestions.clear();
+        refreshEditSuggestionBanner();
+        return;
+      }
+      if (e.target.closest('[data-approve-selected-edit-suggestions]')) {
+        editSuggestedNames.forEach((_, key) => {
+          if (!editApprovedNames.has(key)) return;
+          editSuggestedNames.delete(key);
+          editApprovedNames.delete(key);
+          editInsertedSuggestions.delete(key);
+        });
+        refreshEditSuggestionBanner();
+        return;
+      }
+      if (e.target.closest('[data-reject-all-edit-suggestions]')) {
+        editSuggestedNames.forEach((suggestion, key) => {
+          editDismissedSuggestions.add(key);
+          if (editInsertedSuggestions.delete(key)) removeEditJclSuggestion(suggestion.env, suggestion.name);
+        });
+        editSuggestedNames.clear();
+        editApprovedNames.clear();
         refreshEditSuggestionBanner();
         return;
       }
@@ -2963,19 +3051,6 @@
         const newRemarks = ov.querySelector('#etRemarks').value.trim();
         const newStatus = ov.querySelector('#etStatus').value;
         if (!newName || !newUser) return toast('Task name and owner are required.', 'err');
-
-        const pendingSuggestions = [...editSuggestedNames.keys()].filter(key => !editApprovedNames.has(key));
-        if (pendingSuggestions.length) {
-          const approved = await confirmBox(
-            'Approve suggested names?',
-            `${pendingSuggestions.length} suggested names are not approved yet. Approve them and save?`,
-            '',
-            'Approve and save',
-            'Go back'
-          );
-          if (!approved) return;
-          pendingSuggestions.forEach(key => editApprovedNames.add(key));
-        }
 
         if (newStatus !== t.status) {
           const ok = await changeTaskStatus(t.id, newStatus, true);
